@@ -1081,6 +1081,28 @@ class LinkGapTest(unittest.TestCase):
         self.assertTrue(ev.best_option.startswith("4F"), ev.best_option)
         self.assertEqual(ev.next_action, 634)
 
+    def test_repress_during_blockstun_keeps_blocked_move(self):
+        # P2 の技（必殺技）が P1 のガード硬直より先に終わり、P1 がまだ固まっている間に小Pを出した。
+        # 表の「相手の技」は、ガードさせた技にする（出し直した小Pではない）
+        s = Sim()
+        atk, d = s.p[1], s.p[0]
+        s.step(10)
+        atk.update(action_id=902, action_frame=0, end_frame=20, margin_frame=20, act_st=ACT["SPECIAL"])
+        s.step(5)
+        d.update(blockstun=15, hitstop=10, act_st=ACT["DEF"], action_id=50)
+        s.step(15)                                         # 902 を最後（19F目）まで出し終えた（P1 はあと 10F 固まっている）
+        atk.update(action_id=626, action_frame=0, end_frame=16, margin_frame=16, act_st=ACT["ATCK"])
+        s.step(10 + 3)                                     # P1 が動けるようになって 3F 後に当たる
+        d.update(blockstun=12, hitstop=8, act_st=ACT["DEF"], action_id=50)
+        s.step(25)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+        d.update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(20)
+        ev = run(s)[0]
+        self.assertTrue(ev.gap_link)
+        self.assertEqual((ev.attacker_action, ev.next_action), (902, 626))
+        self.assertLess(ev.advantage, 0)
+
     def test_frame_trap(self):
         ev = run(link_string(3))[0]
         self.assertEqual((ev.gap_frames, ev.gap_outcome), (3, "trap"))

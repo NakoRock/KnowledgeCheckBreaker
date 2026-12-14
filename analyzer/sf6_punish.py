@@ -928,6 +928,12 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
                 atk_free = k
                 break
 
+        if atk_free is not None and atk_free < def_free:
+            # 防御側がまだ固まっている間に相手が動けるようになり、次の技を出していた:
+            # 表に出す「相手の技」は、次の技（def_free 直前の動作）ではなく、硬直が明けた技にする
+            ev.attacker_action = frames[atk_free - 1].p[atk].get("action_id")
+            ev.attacker_action_frame = frames[atk_free - 1].p[atk].get("action_frame")
+
         if pressured:
             window_frames = frames[def_free:press_at + 1]
         else:
