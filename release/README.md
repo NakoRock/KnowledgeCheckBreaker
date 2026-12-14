@@ -62,7 +62,10 @@ Python is bundled (`KnowledgeCheckBreaker/python`), so you don't need to install
    - It also checks that REFramework and the capture script are in place.
    - Answer Y to "Start the watcher now?" to start right away.
 4. **From then on, double-click `KnowledgeCheckBreaker/start_watch.bat`.** While the console window is open, new captures are analyzed automatically.
-   - Report list: http://127.0.0.1:8765/
+   - Report list: http://127.0.0.1:8765/ (it opens in your browser when the watcher starts)
+   - Matches recorded while you play (online matches in the Live edition, CPU / Training) don't bring the browser to the front,
+     so the game keeps focus. The page already open in the browser switches to the new report by itself
+     (if you are looking at it, it shows "New report is ready" instead). Replays still open the report as before.
    - Run `setup.bat` again to change the settings.
 
 <details><summary>Manual setup (punish_config.json)</summary>
@@ -268,6 +271,7 @@ The following may not be measured, or may be measured incorrectly, and tend to s
 | `mash_max_delay` | Presses within this many frames after blockstun count as mashing while minus (default 6). Also used for "Pressed while minus" on offense |
 | `jump_lead_frames` | How many frames before the scene ▶ jumps to (default 90 = 1.5 s) |
 | `server_port` | Report server port (default 8765) |
+| `open_browser_after_match` | `true` = also bring the browser to the front after matches recorded while you play (default `false`: the game keeps focus) |
 | `video` | Recording (see "Reviewing moments on video"). `enabled` record / `sources` which matches (`replay`, `online`, `offline` = CPU & Training) / `capture` `window` (SF6 window only) or `monitor` (whole monitor) / `window_exe` executable name of the window / `clips` `true` = keep only the moments / `keep` matches to keep / `quality` lower = better (20-32) / `encoder` `auto`, `nvenc`, `amf`, `qsv`, `x264` / `monitor` display number / `offset_ms` display delay correction / `lead_seconds`, `after_seconds` how long before/after the moment 🎬 plays |
 
 Measured data is stored in `analyzer/learned_moves.json` and excluded moves in `analyzer/excluded_moves.json`.

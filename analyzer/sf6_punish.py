@@ -2558,6 +2558,60 @@ JS_MSG = {
 }
 
 
+# 新しいレポートができたことを、ブラウザで開いているページに知らせる（ゲームからフォーカスを奪わないため）。
+# ページは /api/latest を数秒ごとに見て、増えていたら: 一覧なら読み込み直し、レポートなら
+# 裏に隠れているときはそのまま新しいレポートへ移動、見ているときは右上に知らせを出す。
+_LATEST = {"seq": 0, "report": "", "boot": str(time.time_ns())}
+
+
+def note_new_report(name: str) -> None:
+    _LATEST.update(seq=_LATEST["seq"] + 1, report=name)
+
+
+NEWREPORT_JS = """
+<div id=newrep style='display:none;position:fixed;top:10px;right:10px;z-index:60;background:#1f3b2a;border:1px solid #4a6;
+  padding:8px 14px;border-radius:8px;font-size:14px'></div>
+<script>
+(function(){
+  if (!/^https?:$/.test(location.protocol)) return;
+  const M = __NMSG__, ON_INDEX = __NINDEX__;
+  let seen = null, boot = null;
+  async function tick(){
+    try {
+      const s = await (await fetch('/api/latest', {cache:'no-store'})).json();
+      if (boot !== s.boot) { seen = boot === null ? s.seq : 0; boot = s.boot; }  // watch を起動し直したら数え直し
+      if (s.seq > seen && s.report) {
+        seen = s.seq;
+        const url = '/reports/' + encodeURIComponent(s.report);
+        if (ON_INDEX) { location.reload(); return; }
+        if (document.hidden) { location.href = url; return; }
+        const box = document.getElementById('newrep'), a = document.createElement('a');
+        a.href = url; a.textContent = M.open; a.style.color = '#9cf';
+        box.replaceChildren(M.new + ' ', a); box.style.display = 'block';
+      }
+    } catch (e) {}
+    setTimeout(tick, 2000);
+  }
+  tick();
+})();
+</script>
+"""
+
+
+def _newreport_js(on_index: bool) -> str:
+    msg = {"new": L("新しいレポートがあります", "New report is ready"), "open": L("開く", "Open")}
+    return (NEWREPORT_JS.replace("__NMSG__", json.dumps(msg, ensure_ascii=False).replace("</", "<\\/"))
+            .replace("__NINDEX__", "true" if on_index else "false"))
+
+
+def opens_browser_after(info: dict, cfg: dict) -> bool:
+    """解析が終わったときにブラウザを前に出してよいか。対戦しながら記録したもの（Live 版のオンライン対戦・オフライン対戦）は、
+    ゲームの画面からフォーカスを奪わないように開かない（開いているページが自動で新しいレポートに切り替わる）。"""
+    if info.get("source") in ("online", "offline"):
+        return bool(cfg.get("open_browser_after_match", False))
+    return True
+
+
 def _jump_js() -> str:
     msg = {k: L(ja, en) for k, (ja, en) in JS_MSG.items()}
     return JUMP_JS.replace("__MSG__", json.dumps(msg, ensure_ascii=False).replace("</", "<\\/"))
@@ -3073,6 +3127,7 @@ def render_html(result: dict) -> str:
                  "Press ▶ to jump the replay running in SF6 to just before that moment (only in reports opened through the watcher).</p>")
                  + f"<p class=meta>{APP_NAME} v{__version__}</p>")
     parts.append(_jump_js())
+    parts.append(_newreport_js(False))
     if _VIDEO:
         parts.append(_video_player_html(_VIDEO))
     parts.append("</body></html>")
@@ -3912,7 +3967,7 @@ def render_index(report_dir: str) -> str:
     )
     return (f"<!doctype html><html lang={LANG}><meta charset=utf-8><title>{APP_NAME} {L('レポート一覧', 'reports')}</title><style>{CSS}</style><body>"
             f"<h1>{APP_NAME} — {L('レポート一覧', 'reports')}</h1>"
-            f"<table><tr><th>{L('日時', 'Date')}</th><th>{L('レポート', 'Report')}</th></tr>{rows}</table></body></html>")
+            f"<table><tr><th>{L('日時', 'Date')}</th><th>{L('レポート', 'Report')}</th></tr>{rows}</table>{_newreport_js(True)}</body></html>")
 
 
 JUMP_FILE = "sf6punish_jump.json"
@@ -4084,6 +4139,8 @@ def make_handler(report_dir: str, data_dir: str, cfg: dict, reanalyze=None):
             path, _, query = self.path.partition("?")
             if path.startswith("/reports/videos/"):
                 return self._send_video(os.path.basename(path))
+            if path == "/api/latest":
+                return self._json(200, dict(_LATEST))
             if path == "/api/jump_status":
                 from urllib.parse import parse_qs
                 want = (parse_qs(query).get("id") or [""])[0]
@@ -4149,6 +4206,9 @@ def _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recording=False)
     if not my_names_of(cfg):
         print(L("※ 自分のCFN名が設定されていないため、両方のプレイヤーを解析します（setup.bat で設定できます）。",
                 "Note: my_names in punish_config.json is not set to your CFN name, so both players are analyzed (run setup.bat to set it)."))
+    if not args.no_open:
+        # 対戦しながら記録した試合はブラウザを前に出さず、開いているページに表示するので、最初に一覧を開いておく
+        webbrowser.open(f"{base}/")
     existing = capture_files(data_dir)
     learned_now = 0
     with lock:
@@ -4179,8 +4239,14 @@ def _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recording=False)
                 with lock:
                     out, result = write_report(path, cfg, args.out, moves_dir, db)
                 print(f"[{time.strftime('%H:%M:%S')}] {os.path.basename(path)} → {summary_line(result)}")
-                if not args.no_open:
+                note_new_report(os.path.basename(out))
+                if args.no_open:
+                    pass
+                elif opens_browser_after(result["replay"].info, cfg):
                     webbrowser.open(f"{base}/reports/{os.path.basename(out)}")
+                else:
+                    print(L("  → ブラウザで開いているページに表示します（ゲームの画面はそのまま）",
+                            "  → Shown in the page already open in your browser (the game keeps focus)"))
             except Exception as e:  # 1ファイルの失敗で監視を止めない
                 print(L(f"解析エラー: {path}: {e}", f"Analysis error: {path}: {e}"))
         time.sleep(1.0)

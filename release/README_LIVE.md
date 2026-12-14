@@ -21,6 +21,8 @@ so you don't have to watch the replay afterwards. Everything else is the same as
    "Current match" in the same menu shows Replay / Online match / Offline, and "(not recorded)" when an online match is skipped.
 
 ## Differences in live reports
+- **The game keeps focus**: after an online match the browser is not brought to the front. Keep the report list
+  (it opens when `start_watch.bat` starts) open in your browser; it switches to the new report by itself.
 - **▶ jump needs the replay**: open this match's replay from the Battle Log first, then press ▶.
   It won't jump if the characters differ from the report, but it can't tell apart another match with the same characters
   (live recordings have no replay ID).
@@ -50,6 +52,8 @@ so you don't have to watch the replay afterwards. Everything else is the same as
    同じメニューの「いまの試合」に リプレイ／オンライン対戦／オフライン が表示され、記録しなかったオンライン対戦には「（記録しない）」と出ます。
 
 ## オンライン対戦のレポートの違い
+- **ゲームの画面のまま**: オンライン対戦のあとはブラウザを前に出しません。`start_watch.bat` を起動したときに開くレポート一覧を、
+  ブラウザで開いたままにしておいてください。新しいレポートに自動で切り替わります。
 - **▶ はリプレイを開いてから**: 対戦履歴からこの試合のリプレイを開いてから ▶ を押してください。
   キャラがレポートの試合と違うときは移動しません。ただ、同じキャラ同士の別の試合は見分けられません（オンライン対戦中の記録にはリプレイIDが無いため）。
 - **両プレイヤーを解析します**: 対戦中はプレイヤー名が取れないため、`my_names` で自分の側を選べません。

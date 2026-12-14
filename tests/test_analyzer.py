@@ -3,7 +3,9 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "analyzer"))
 import sf6_punish as sp  # noqa: E402
@@ -851,6 +853,79 @@ class ProjectileBlockTest(unittest.TestCase):
         [ev] = run(s)
         self.assertGreater(ev.advantage, 0)
         self.assertEqual(ev.outcome, "missed")
+
+
+class KeepGameFocusTest(unittest.TestCase):
+    """対戦しながら記録した試合（Live 版のオンライン対戦・オフライン対戦）は、ブラウザを前に出さずに開いているページへ知らせる。"""
+
+    def test_which_captures_open_the_browser(self):
+        self.assertFalse(sp.opens_browser_after({"source": "online"}, {}))
+        self.assertFalse(sp.opens_browser_after({"source": "offline"}, {}))
+        self.assertTrue(sp.opens_browser_after({"source": "replay"}, {}))
+        self.assertTrue(sp.opens_browser_after({}, {}))
+        self.assertTrue(sp.opens_browser_after({"source": "online"}, {"open_browser_after_match": True}))
+
+    def watch_once(self, source):
+        """監視ループを2周だけ回して、ブラウザで開いた URL を返す。"""
+        import argparse
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            s = Sim()
+            s.step(10)
+            s.blocked_move(6)
+            path = os.path.join(td, "sf6punish_20261214_120000_live.json")
+            s.save(path)
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            data["info"]["source"] = source
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            args = argparse.Namespace(all=True, no_open=False, out=os.path.join(td, "reports"))
+            opened, sleeps = [], []
+
+            def fake_sleep(_):
+                sleeps.append(1)
+                if len(sleeps) >= 2:
+                    raise KeyboardInterrupt
+            before = sp._LATEST["seq"]
+            with mock.patch.object(sp.webbrowser, "open", opened.append), mock.patch.object(sp.time, "sleep", fake_sleep):
+                with self.assertRaises(KeyboardInterrupt):
+                    sp._watch_loop(args, CFG, td, sp.LearnedDB(os.path.join(td, "learned.json")), None,
+                                   threading.Lock(), "http://127.0.0.1:1")
+            self.assertEqual(sp._LATEST["seq"], before + 1)
+            self.assertEqual(sp._LATEST["report"], "sf6punish_20261214_120000_live.html")
+            return opened
+
+    def test_live_match_does_not_bring_the_browser_forward(self):
+        # 起動時に一覧を開くだけで、試合後は開かない（開いているページが自分で切り替わる）
+        self.assertEqual(self.watch_once("online"), ["http://127.0.0.1:1/"])
+
+    def test_replay_still_opens_the_report(self):
+        self.assertEqual(self.watch_once("replay"),
+                         ["http://127.0.0.1:1/", "http://127.0.0.1:1/reports/sf6punish_20261214_120000_live.html"])
+
+    def test_pages_poll_for_new_reports(self):
+        with tempfile.TemporaryDirectory() as td:
+            srv = sp.start_server(os.path.join(td, "reports"), td, {}, 0)
+            try:
+                base = f"http://127.0.0.1:{srv.server_address[1]}"
+                sp.note_new_report("sf6punish_x.html")
+                st = json.load(urllib.request.urlopen(base + "/api/latest"))
+                self.assertEqual((st["seq"], st["report"]), (sp._LATEST["seq"], "sf6punish_x.html"))
+                self.assertTrue(st["boot"])
+                index = urllib.request.urlopen(base + "/").read().decode("utf-8")
+                self.assertIn("/api/latest", index)
+                self.assertIn("ON_INDEX = true", index)
+            finally:
+                srv.shutdown()
+        s = Sim()
+        s.step(10)
+        s.blocked_move(6)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "sf6punish_test.json")
+            s.save(path)
+            page = sp.render_html(sp.analyze(path, CFG, framedata={}))
+        self.assertIn("ON_INDEX = false", page)
 
 
 class SuperAndStrengthNameTest(unittest.TestCase):

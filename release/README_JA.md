@@ -57,7 +57,10 @@ Python は同梱しているので、入れる必要はありません（`Knowle
    - REFramework と記録スクリプトが正しい場所にあるかも確認します。
    - 最後に「今すぐ監視を始めますか？」で Y を押すと、そのまま監視が始まります。
 4. **次からは `KnowledgeCheckBreaker/start_watch.bat` をダブルクリック**します。黒い画面が開いたままの間、新しい記録を自動で解析します。
-   - レポートの一覧: http://127.0.0.1:8765/
+   - レポートの一覧: http://127.0.0.1:8765/ （監視を始めるとブラウザで開きます）
+   - 対戦しながら記録した試合（Live 版のオンライン対戦・CPU戦・トレモ）では、ブラウザを前に出さないので、ゲームの画面のまま続けられます。
+     ブラウザで開いているページが、自動で新しいレポートに切り替わります（そのページを見ている最中なら「新しいレポートがあります」と出ます）。
+     リプレイを再生したときは、これまでどおりレポートを開きます。
    - 設定を変えたいときは、もう一度 `setup.bat` を実行してください。
 
 <details><summary>手動で設定する場合（punish_config.json）</summary>
@@ -263,6 +266,7 @@ Python は同梱しているので、入れる必要はありません（`Knowle
 | `mash_max_delay` | ガード硬直が明けてから何F以内に出した技を「不利なのに暴れた」とみなすか（既定 6）。自分の攻めの「不利で技を振った」にも使います |
 | `jump_lead_frames` | ▶ で何F手前に移動するか（既定 90 = 1.5秒） |
 | `server_port` | レポート一覧のポート（既定 8765） |
+| `open_browser_after_match` | `true` にすると、対戦しながら記録した試合のあともブラウザを前に出します（既定 `false`: ゲームの画面のまま） |
 | `video` | 録画の設定（上の「録画で場面を見返す」）。`enabled` 録画する / `sources` 録画する試合（`replay` リプレイ・`online` オンライン対戦・`offline` CPU戦やトレモ）/ `capture` `window`（SF6 のウィンドウだけ）・`monitor`（モニター全体）/ `window_exe` 録画するウィンドウの実行ファイル名 / `clips` `true` で場面の前後だけ残す / `keep` 残す試合数 / `quality` 画質（小さいほど高画質、20〜32）/ `encoder` `auto`・`nvenc`・`amf`・`qsv`・`x264` / `monitor` モニター番号 / `offset_ms` 画面に出るまでの遅れの補正 / `lead_seconds`・`after_seconds` 🎬 で場面の何秒前から何秒後まで再生するか |
 
 実測データは `analyzer/learned_moves.json`、除外した技は `analyzer/excluded_moves.json` に保存されます。
