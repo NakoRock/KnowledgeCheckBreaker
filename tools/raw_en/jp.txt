@@ -1,0 +1,51 @@
+# jp|50|90993810
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Guillotinna
+Malice
+Bylina
+Grom Strelka(1)
+Grom Strelka(2)
+Zilant
+Zilant Mid
+Zilant Low
+L Triglav
+M Triglav
+H Triglav
+OD L Triglav
+OD M Triglav
+OD H Triglav
+L Stribog
+M Stribog
+H Stribog
+OD Stribog
+L Departure
+M Departure
+H Departure
+OD L Departure
+OD M Departure
+OD H Departure
+Amnesia
+OD Amnesia
+L Torbalan
+M Torbalan
+H Torbalan
+OD Torbalan
+Embrace
+OD Embrace
+SA1 Chornobog
+SA2 Lovushka
+SA3 Interdiction
+CA Interdiction
+Ravina
+Uragan

@@ -1,0 +1,51 @@
+# sagat|50|cc9b3cfd
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Tiger Heavy Elbow
+Tiger Monolith
+Low Step Kick
+High Step Kick
+Middle Step Kick
+Tiger Sting
+Tiger Slash
+Tiger Rise
+M High Tiger Shot
+H High Tiger Shot
+OD High Tiger Shot
+Low Tiger Shot
+OD Low Tiger Shot
+L Tiger Uppercut
+M Tiger Uppercut
+H Tiger Uppercut
+H Tiger Uppercut(Charged)
+OD Tiger Uppercut
+L Tiger Knee Crush
+M Tiger Knee Crush
+H Tiger Knee Crush
+OD Tiger Knee Crush
+L Tiger Nexus
+M Tiger Nexus
+H Tiger Nexus
+OD Tiger Nexus
+Mighty Tiger
+OD Mighty Tiger
+Greedy Tiger
+OD Greedy Tiger
+Nova Tiger
+OD Nova Tiger
+SA1 Tiger Cannon
+SA2 Savage Tiger
+SA3 Tiger Vanquisher
+CA Tiger Vanquisher
+Tiger Hang
+Tiger Carry

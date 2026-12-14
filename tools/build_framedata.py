@@ -1,0 +1,172 @@
+"""tools/raw/*.txt（公式フレームデータから抜き出した 分類|技名|発生）から analyzer/framedata.json を作る。
+tools/raw_en/*.txt（同じ並びの英語の技名）があれば、各技に name_en を付ける。
+tools/raw_cmd/*.txt（同じ並びのコマンド。extract_commands.js で作る）があれば、各技に cmd を付ける。
+
+  python tools/build_framedata.py
+
+各技について「確反に使える候補か」「ゲージが要るか」「リーチの目安」を付ける。
+判定ルールはこのファイルの classify() にまとめてある。
+"""
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from verify_raw import check  # noqa: E402
+
+RAW_DIR = os.path.join(HERE, "raw")
+RAW_EN_DIR = os.path.join(HERE, "raw_en")  # 英語版ページの技名（raw と同じ並び。1行目にrawのハッシュ）
+RAW_CMD_DIR = os.path.join(HERE, "raw_cmd")  # コマンド（raw と同じ並び。1行目にrawのハッシュ）
+OUT = os.path.join(HERE, "..", "analyzer", "framedata.json")
+SOURCE = "https://www.streetfighter.com/6/ja-jp/character/<slug>/frame"
+
+# 公式サイトのURL名 → ゲーム内キャラID / 英語名
+SLUGS = {
+    "ryu": (1, "Ryu"), "luke": (2, "Luke"), "kimberly": (3, "Kimberly"), "chunli": (4, "Chun-Li"),
+    "manon": (5, "Manon"), "zangief": (6, "Zangief"), "jp": (7, "JP"), "dhalsim": (8, "Dhalsim"),
+    "cammy": (9, "Cammy"), "ken": (10, "Ken"), "deejay": (11, "Dee Jay"), "lily": (12, "Lily"),
+    "aki": (13, "AKI"), "rashid": (14, "Rashid"), "blanka": (15, "Blanka"), "juri": (16, "Juri"),
+    "marisa": (17, "Marisa"), "guile": (18, "Guile"), "ed": (19, "Ed"), "ehonda": (20, "E Honda"),
+    "jamie": (21, "Jamie"), "gouki_akuma": (22, "Akuma"), "sagat": (25, "Sagat"),
+    "vega_mbison": (26, "M Bison"), "terry": (27, "Terry"), "mai": (28, "Mai"), "elena": (29, "Elena"),
+    "cviper": (30, "C.Viper"), "alex": (31, "Alex"), "ingrid": (32, "Ingrid"), "yasmine": (33, "Yasmine"),
+    "arjun": (34, "Arjun"),
+}
+
+# 確反の始動に使えない技（連携の途中、条件付き、溜め版など）
+EXCLUDE = [
+    (re.compile(r"[2-9２-９]段目"), "連携の2段目以降"),
+    (re.compile(r"派生|追撃"), "派生技"),
+    (re.compile(r"ホールド|Lv[23]|（Lv[23]）|\(Lv[23]\)"), "溜め・強化版"),
+    (re.compile(r"ジャスト|失敗版|当身|射出"), "条件付き"),
+    (re.compile(r"^【"), "状態限定"),
+    (re.compile(r"中に|後に|時に"), "状態限定"),
+]
+
+# リーチの目安（両者の中心間距離、2.0 ≒ トレモ1マス）。公式データに無いので種類ごとの概算値。
+REACH = {
+    "N_弱": 1.6, "N_中": 2.1, "N_強": 2.5,
+    "U": 2.2,
+    "S_fast": 1.8,   # 発生9F以下の必殺技（昇龍系・投げ系が多い）
+    "S": 2.6,
+    "T": 1.2,        # 通常投げ
+    "A": 3.0,
+}
+
+
+def parse_startup(s: str):
+    m = re.match(r"^(\d+)", s)
+    if not m or "※" in s:
+        return None
+    return int(m.group(1))
+
+
+def resource_of(cat: str, name: str):
+    if cat == "A":
+        m = re.match(r"^(SA[123]|CA)", name)
+        return m.group(1) if m else "SA"
+    if name.startswith("OD"):
+        return "OD"
+    return None
+
+
+def default_reach(cat: str, name: str, startup: int) -> float:
+    if cat == "N":
+        for k in ("弱", "中", "強"):
+            if k in name[:6]:
+                return REACH["N_" + k]
+        return REACH["N_中"]
+    if cat == "S":
+        return REACH["S_fast"] if startup <= 9 else REACH["S"]
+    return REACH.get(cat, 2.0)
+
+
+def classify(cat: str, name: str, startup):
+    if startup is None:
+        return False, "発生フレーム不明"
+    for rx, why in EXCLUDE:
+        if rx.search(name):
+            return False, why
+    return True, ""
+
+
+def _load_aligned(folder: str, slug: str, raw_head: str, n: int, what: str):
+    """<folder>/<slug>.txt（raw と同じ並びで1行1技）を読む。件数・ハッシュが raw と違えば None。"""
+    path = os.path.join(folder, slug + ".txt")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        head, _, body = f.read().partition("\n")
+    _, cnt, h = head.lstrip("# ").split("|")
+    if body.endswith("\n"):
+        body = body[:-1]
+    rows = body.split("\n")  # 空行（読めない技）もそのまま1技として数える
+    raw_hash = raw_head.lstrip("# ").split("|")[3]
+    if int(cnt) != n or len(rows) != n or h != raw_hash:
+        print(f"{what}の並びが raw と一致しないため使いません: {slug}")
+        return None
+    return [r.strip() for r in rows]
+
+
+def load_en_names(slug: str, raw_head: str, n: int):
+    return _load_aligned(RAW_EN_DIR, slug, raw_head, n, "英語名")
+
+
+def load_commands(slug: str, raw_head: str, n: int):
+    return _load_aligned(RAW_CMD_DIR, slug, raw_head, n, "コマンド")
+
+
+def build():
+    chars = {}
+    for slug, (cid, en) in SLUGS.items():
+        path = os.path.join(RAW_DIR, slug + ".txt")
+        if not os.path.exists(path):
+            print(f"未取得: {slug}")
+            continue
+        if not check(path):
+            sys.exit(f"チェックサム不一致: {path}")
+        with open(path, encoding="utf-8") as f:
+            head, _, body = f.read().partition("\n")
+        _, jname, _, _ = head.lstrip("# ").split("|")
+        lines = [l.split("|") for l in body.strip().split("\n")]
+        name_count = {}
+        for _, name, _ in lines:
+            name_count[name] = name_count.get(name, 0) + 1
+        en_names = load_en_names(slug, head, len(lines))
+        cmds = load_commands(slug, head, len(lines))
+        moves = []
+        for i, (cat, name, st) in enumerate(lines):
+            startup = parse_startup(st)
+            ok, why = classify(cat, name, startup)
+            if ok and name_count[name] > 1:
+                # 同名の技が複数ある＝出す状況で性能が変わる派生技など（例: ケンの火砕蹴）
+                ok, why = False, "同名の技が複数（状況限定）"
+            mv = {"cat": cat, "name": name, "startup_text": st, "startup": startup, "punish": ok}
+            if en_names:
+                mv["name_en"] = en_names[i]
+            if cmds and cmds[i]:
+                mv["cmd"] = cmds[i]
+            if ok:
+                mv["resource"] = resource_of(cat, name)
+                mv["reach"] = default_reach(cat, name, startup)
+            else:
+                mv["excluded"] = why
+            moves.append(mv)
+        chars[str(cid)] = {"slug": slug, "name": jname, "en": en, "moves": moves}
+    out = {
+        "source": SOURCE,
+        "note": "発生フレームはCAPCOM公式サイトのフレームデータ（クラシック操作）。reach は公式データに無いため種類ごとの概算値。",
+        "built_from": sorted(os.listdir(RAW_DIR)),
+        "characters": chars,
+    }
+    with open(OUT, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    n_moves = sum(len(c["moves"]) for c in chars.values())
+    n_punish = sum(1 for c in chars.values() for m in c["moves"] if m["punish"])
+    print(f"{len(chars)} キャラ / {n_moves} 技（うち反撃候補 {n_punish}） → {os.path.relpath(OUT)}")
+
+
+if __name__ == "__main__":
+    build()

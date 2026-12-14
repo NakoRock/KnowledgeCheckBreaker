@@ -1,0 +1,50 @@
+# terry|49|37a2e881
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Hammer Punch
+Power Drive
+Power Shoot
+Power Dunk
+Passing Sway
+Jumping Lariat
+Jumping Knee
+Fire Kick
+L Power Wave
+M Power Wave
+Round Wave
+OD Power Wave
+Quick Burn
+OD Quick Burn
+M Burning Knuckle
+H Burning Knuckle
+OD Burning Knuckle
+L Power Charge
+M Power Charge
+H Power Charge
+OD Power Charge
+L Crack Shoot
+M Crack Shoot
+H Crack Shoot
+OD Crack Shoot
+L Rising Tackle
+M Rising Tackle
+H Rising Tackle
+OD Rising Tackle
+SA1 Buster Wolf
+SA2 Power Geyser
+SA2 Twin Geyser
+SA2 Triple Geyser
+SA3 Rising Fang
+CA Rising Fang
+Grasping Upper
+Buster Throw

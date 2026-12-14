@@ -1,0 +1,69 @@
+# marisa|68|f493b9ff
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Punch(Charged)
+Standing Heavy Kick
+Standing Heavy Kick(Charged)
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Punch(Charged)
+Crouching Heavy Kick
+Crouching Heavy Kick(Charged)
+Light Two Hitter
+Medium Two Hitter
+Heavy Two Hitter
+Magna Bunker
+Magna Bunker(Charged)
+Novacula Swipe/Novacula Thrust(1)
+Novacula Swipe
+Novacula Thrust
+Malleus Breaker(1)
+Malleus Breaker(1)(Charged)
+Malleus Breaker(2)
+Falx Crusher(1)
+Falx Crusher(1)(Charged)
+Falx Crusher(2)
+L Gladius
+L Gladius(Charged)
+M Gladius
+M Gladius(Charged)
+H Gladius
+H Gladius(Charged)
+OD Gladius
+OD Gladius(Charged)
+L Dimachaerus(1)
+L Dimachaerus(2)
+M Dimachaerus(1)
+M Dimachaerus(2)
+H Dimachaerus(1)
+H Dimachaerus(2)
+OD Dimachaerus(1)
+OD Dimachaerus(2)
+L Phalanx
+M Phalanx
+H Phalanx
+OD Phalanx
+L Quadriga
+M Quadriga
+H Quadriga
+OD Quadriga
+Scutum(Physical counter version)
+OD Scutum(Physical counter version)
+Tonitrus(1)
+Tonitrus(2)
+Procella
+Enfold
+SA1 Javelin of Marisa
+SA1 Javelin of Marisa(Charged)
+SA1 Javelin of Marisa(Physical counter version)
+SA2 Meteorite
+SA3 Goddess of the Hunt
+CA Goddess of the Hunt
+Mounted Grace
+Ponte Milvio

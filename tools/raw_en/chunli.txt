@@ -1,0 +1,51 @@
+# chunli|50|e6e1ba1e
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Swift Thrust
+Hakkei
+Water Lotus Fist
+Yokusen Kick
+Falling Crane
+Orchid Palm
+Snake Strike
+Lotus Fist
+Forward Strike
+Senpu Kick
+Tenku Kick
+L Kikoken
+M Kikoken
+H Kikoken
+OD Kikoken
+L Hundred Lightning Kicks
+M Hundred Lightning Kicks
+H Hundred Lightning Kicks
+OD Hundred Lightning Kicks
+Lightning Kick Barrage
+L Spinning Bird Kick
+M Spinning Bird Kick
+H Spinning Bird Kick
+OD Spinning Bird Kick
+L Hazanshu
+M Hazanshu
+H Hazanshu
+OD Hazanshu
+L Tensho Kicks
+M Tensho Kicks
+H Tensho Kicks
+OD Tensho Kicks
+SA1 Kikosho
+SA2 Hoyoku-sen
+SA3 Soten Ranka
+CA Soten Ranka
+Koshuto
+Taiji Fan

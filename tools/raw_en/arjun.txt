@@ -1,0 +1,56 @@
+# arjun|55|76399a39
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Blade of Duty
+Above the Law
+Impose Order
+Loose Cannon
+Suppression
+Penitent Fist
+Penitent Fist(Charged)
+L Arm of Justice
+M Arm of Justice
+H Arm of Justice
+Follow-up
+OD Arm of Justice
+OD Follow-up
+L Cruel Shoulder
+M Cruel Shoulder
+H Cruel Shoulder
+Justice Beyond
+OD Cruel Shoulder
+OD Justice Beyond
+Breathing Ring
+L Breathing Shockwave
+M Breathing Shockwave
+H Breathing Shockwave
+OD Breathing Ring
+OD L Breathing Shockwave
+OD M Breathing Shockwave
+OD H Breathing Shockwave
+L Divine Pillar
+M Divine Pillar
+H Divine Pillar
+OD L Divine Pillar
+OD M Divine Pillar
+OD H Divine Pillar
+Ghastly Interrogation
+OD Ghastly Interrogation
+Indomitable Defense
+Moral Breakdown
+SA1 Howling Destruction
+SA2 Instant Oblivion
+SA3 Yaksha's Order
+CA Yaksha's Order
+Righteous Verdict
+Scale of the Judged

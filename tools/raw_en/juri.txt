@@ -1,0 +1,36 @@
+# juri|35|e8eeda83
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Kyosesho
+Senkai Kick
+Renko Kicks
+Korenzan
+Death Crest(2)
+Death Crest(3)
+L Fuhajin
+M Fuhajin
+H Fuhajin
+OD Fuhajin
+Saihasho
+OD Saihasho
+Ankensatsu
+OD Ankensatsu
+Go Ohsatsu
+OD Go Ohsatsu
+L Tensenrin
+SA1 Sakkai Fuhazan
+SA2 Feng Shui Engine(Rush)
+SA3 Kaisen Dankai Raku
+CA Kaisen Dankai Raku
+Spider Fang Throw
+Shadow Kick Throw

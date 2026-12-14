@@ -1,0 +1,56 @@
+# dhalsim|55|ff73c404
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Yoga Uppercut
+Yoga Lance
+Nirvana Punch
+Agile Kick
+Divine Kick
+Thrust Kick
+Yoga Mountain
+Karma Kick
+Long Sliding Kick
+L Yoga Fire
+L Yoga Fire(Charged)
+M Yoga Fire
+M Yoga Fire(Charged)
+H Yoga Fire
+H Yoga Fire(Charged)
+OD L Yoga Fire
+OD M Yoga Fire
+OD H Yoga Fire
+L Yoga Arch
+M Yoga Arch
+H Yoga Arch
+OD L Yoga Arch
+OD M Yoga Arch
+OD H Yoga Arch
+L Yoga Flame
+M Yoga Flame
+H Yoga Flame
+OD Yoga Flame
+L Yoga Blast
+M Yoga Blast
+H Yoga Blast
+OD Yoga Blast
+SA1 L Yoga Inferno
+SA1 M Yoga Inferno
+SA1 H Yoga Inferno
+SA2 Yoga Sunburst(Lv1)
+SA2 Yoga Sunburst(Lv2)
+SA2 Yoga Sunburst(Lv3)
+SA3 Merciless Yoga
+CA Merciless Yoga
+Yoga Smash
+Yoga Throw
+Yoga Splash

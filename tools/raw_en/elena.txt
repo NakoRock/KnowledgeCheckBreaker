@@ -1,0 +1,51 @@
+# elena|50|45a228a7
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Slide
+Round Arch
+Starling Beak(2)
+Handstand Whip(1)
+Handstand Whip(2)
+Hind Kick(2)
+Fluttering Lark(2)
+Turning Tail(2)
+Trunk Slap(1)
+Trunk Slap(2)
+Trunk Slap(3)
+L Rhino Horn
+M Rhino Horn
+H Rhino Horn
+OD Rhino Horn
+L Scratch Wheel
+M Scratch Wheel
+H Scratch Wheel
+OD Scratch Wheel
+Leopard Snap
+Harvest Circle
+Mallet Smash
+L Spinning Scythe
+M Spinning Scythe
+H Spinning Scythe
+OD Spinning Scythe
+L Moon Glider(1)
+M Moon Glider(1)
+H Moon Glider(1)
+Moon Glider(2)
+OD Moon Glider(1)
+OD Moon Glider(2)
+SA1 Meteor Volley
+SA2 Revival Dance
+SA3 Song of the Grasslands
+CA Song of the Grasslands
+Leg Tackle
+Leg Lift Throw

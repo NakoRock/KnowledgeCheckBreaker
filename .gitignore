@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+dist/
+analyzer/reports/
+analyzer/learned_moves.json
+analyzer/excluded_moves.json
+*.embed-amd64.zip
+python-*-embed-*.zip

@@ -1,0 +1,78 @@
+# deejay|77|d1203ea2
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Sunrise Heel
+Face Breaker
+Threebeat Combo (2)
+Threebeat Combo (3)
+Dee Jay Special (2)
+Dee Jay Special (3)
+Funky Dance (2)
+Funky Dance (3)
+M Air Slasher
+H Air Slasher
+OD Air Slasher
+OD Air Slasher (projectile)
+M Jackknife Maximum
+H Jackknife Maximum
+OD Jackknife Maximum
+Quick Rolling Sobat
+Double Rolling Sobat
+OD Double Rolling Sobat
+L Machine Gun Uppercut
+M Machine Gun Uppercut
+H Machine Gun Uppercut
+OD Machine Gun Uppercut
+OD Jus Cool
+Funky Slicer
+OD Funky Slicer
+Waning Moon
+OD Waning Moon
+Maximum Strike
+OD Maximum Strike
+SA1 The Greatest Sobat
+SA2 Lowkey Sunrise Festival
+SA2 Lowkey Sunrise Festival (2)
+SA2 Lowkey Sunrise Festival (3)
+SA2 Lowkey Sunrise Festival (4)
+SA2 Lowkey Sunrise Festival (5)
+SA2 Lowkey Sunrise Festival (6)
+SA2 Lowkey Sunrise Festival (7)
+SA2 Marvelous Sunrise Festival
+SA2 Marvelous Sunrise Festival (2)
+SA2 Marvelous Sunrise Festival (3)
+SA2 Marvelous Sunrise Festival (4)
+SA2 Marvelous Sunrise Festival (5)
+SA2 Marvelous Sunrise Festival (6)
+SA2 Marvelous Sunrise Festival (7)
+SA2 Headliner Sunrise Festival
+SA2 Headliner Sunrise Festival (2)
+SA2 Headliner Sunrise Festival (3)
+SA2 Headliner Sunrise Festival (4)
+SA2 Headliner Sunrise Festival (5)
+SA2 Headliner Sunrise Festival (6)
+SA2 Headliner Sunrise Festival (7)
+SA2 Climactic Strike (Marvelous)
+SA2 Climactic Strike (Headliner)
+SA2 Encore Beat (Marvelous)
+SA2 Encore Beat (Headliner)
+(Failed version) SA2 Sunrise Festival (2)
+(Failed version) SA2 Sunrise Festival (3)
+(Failed version) SA2 Sunrise Festival (4)
+(Failed version) SA2 Sunrise Festival (5)
+(Failed version) SA2 Sunrise Festival (6)
+(Failed version) SA2 Sunrise Festival (7)
+SA3 Weekend Pleasure
+CA Weekend Pleasure
+Diss Track
+Flip Throw

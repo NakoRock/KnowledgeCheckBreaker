@@ -1,0 +1,37 @@
+# vega_mbison|36|b13dc58
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Psycho Hammer
+Evil Knee
+Hover Kick
+Shadow Hammer
+Shadow Spear
+L Psycho Crusher Attack
+M Psycho Crusher Attack
+H Psycho Crusher Attack
+OD Psycho Crusher Attack
+L Double Knee Press
+M Double Knee Press
+H Double Knee Press
+OD Double Knee Press
+L Backfist Combo
+M Backfist Combo
+H Backfist Combo
+OD Backfist Combo
+Somersault Skull Diver
+SA1 Knee Press Nightmare
+SA2 Psycho Punisher
+SA3 Unlimited Psycho Crusher
+CA Unlimited Psycho Crusher
+Deadly Throw
+Death Tower

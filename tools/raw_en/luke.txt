@@ -1,0 +1,56 @@
+# luke|55|54254547
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Rawhide
+Suppressor
+Outlaw Kick
+Double Impact(1)
+Double Impact(2)
+Triple Impact(2)
+Triple Impact(3)
+Snapback Combo(2)
+Nose Breaker
+Snapback Combo(3)
+Snapback Combo(4)
+L Sand Blast
+M Sand Blast
+H Sand Blast
+OD Sand Blast
+Fatal Shot
+L Flash Knuckle
+L Flash Knuckle(Charged)
+L Flash Knuckle(Perfect)
+M Flash Knuckle
+M Flash Knuckle(Charged)
+M Flash Knuckle(Perfect)
+H Flash Knuckle
+H Flash Knuckle(Charged)
+H Flash Knuckle(Perfect)
+OD Flash Knuckle
+OD Flash Knuckle(2)
+DDT
+No Chaser
+OD Chaser
+Impaler
+OD Impaler
+L Rising Uppercut
+M Rising Uppercut
+H Rising Uppercut
+OD Rising Uppercut
+Slam Dunk
+SA1 Vulcan Blast
+SA2 Eraser
+SA3 Pale Rider
+CA Pale Rider
+Sweeper
+Scrapper

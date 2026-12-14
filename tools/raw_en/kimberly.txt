@@ -1,0 +1,47 @@
+# kimberly|46|4bc9bc76
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Water Slicer Slide
+Windmill Kick
+Hisen Kick
+Bushin Tiger Fangs
+Bushin Prism Strikes(2)
+Bushin Prism Strikes(3)
+Bushin Prism Strikes(4)
+Bushin Hellchain(3)
+Bushin Hellchain(4)
+Bushin Hellchain Throw
+Torso Cleaver
+OD Torso Cleaver
+Shadow Slide
+OD Shadow Slide
+Neck Hunter
+OD Neck Hunter
+Arc Step
+OD Arc Step
+L Vagabond Edge
+M Vagabond Edge
+H Vagabond Edge
+OD Vagabond Edge
+L Shuriken Bomb
+M Shuriken Bomb
+H Shuriken Bomb
+L Shuriken Bomb Spread
+M Shuriken Bomb Spread
+H Shuriken Bomb Spread
+SA1 Bushin Beats
+SA1 Bushin Thunderous Beats
+SA3 Bushin Ninjastar Cypher
+CA Bushin Ninjastar Cypher
+Ripcord Throw
+Bell Ringer

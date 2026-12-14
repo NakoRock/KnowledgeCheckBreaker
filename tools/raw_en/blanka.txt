@@ -1,0 +1,53 @@
+# blanka|52|2e40d2c4
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Rock Crusher
+Double Knee Bombs
+Wild Edge
+Wild Nail
+Amazon River Run
+Wild Lift
+Electric Thunder
+[Lightning Beast] Electric Thunder
+OD Electric Thunder
+[Lightning Beast]OD Electric Thunder
+L Rolling Attack
+[Lightning Beast] L Rolling Attack
+M Rolling Attack
+[Lightning Beast] M Rolling Attack
+H Rolling Attack
+[Lightning Beast] H Rolling Attack
+OD Rolling Attack
+[Lightning Beast] OD Rolling Attack
+L Vertical Rolling Attack
+[Lightning Beast] L Vertical Rolling Attack
+M Vertical Rolling Attack
+[Lightning Beast] M Vertical Rolling Attack
+H Vertical Rolling Attack
+[Lightning Beast] H Vertical Rolling Attack
+OD Vertical Rolling Attack
+[Lightning Beast] OD Vertical Rolling Attack
+L Wild Hunt
+M Wild Hunt
+H Wild Hunt
+OD Wild Hunt
+Blanka-chan Bomb (Activated)
+OD Blanka-chan Bomb (Activated)
+Rolling Cannon
+SA1 Shout of Earth
+[Lightning Beast] SA1 Shout of Earth
+SA3 Ground Shave Cannonball
+CA Ground Shave Cannonball
+Wild Fang
+Jungle Flip
+Wild Bites

@@ -1,0 +1,41 @@
+# lily|40|ba79378d
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Ridge Thrust
+Horn Breaker
+Desert Storm(1)
+Desert Storm(2)
+Desert Storm(3)
+L Condor Wind
+M Condor Wind
+H Condor Wind
+OD Condor Wind
+L Condor Spire
+M Condor Spire
+H Condor Spire
+OD L Condor Spire
+OD H Condor Spire
+L Tomahawk Buster
+M Tomahawk Buster
+H Tomahawk Buster
+OD Tomahawk Buster
+L Mexican Typhoon
+M Mexican Typhoon
+H Mexican Typhoon
+OD Mexican Typhoon
+SA1 Breezing Hawk
+SA2 Thunderbird
+SA3 Raging Typhoon
+CA Raging Typhoon
+Canyon Throw
+Falling Cliff

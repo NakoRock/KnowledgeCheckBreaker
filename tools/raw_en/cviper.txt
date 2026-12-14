@@ -1,0 +1,44 @@
+# cviper|43|1ddd781e
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Viper Elbow
+Double Kick
+L Thunder Dash
+M Thunder Dash
+H Thunder Dash
+OD Thunder Dash
+L Tracer Combination
+M Tracer Combination
+H Tracer Combination
+L Burning Kick
+M Burning Kick
+H Burning Kick
+OD Burning Kick
+Knuckled Pursuit
+Double Burn
+L Seismic Hammer
+M Seismic Hammer
+H Seismic Hammer
+OD Seismic Hammer
+Focus Force(Lv1)
+Focus Force(Lv2)
+Focus Force(Lv3)
+OD Focus Force(Lv1)
+OD Focus Force(Lv2)
+OD Focus Force(Lv3)
+SA1 Limit Decoupler
+SA2 Mission Complete
+SA3 Hard Luck Rejector
+CA Hard Luck Rejector
+High Impulse
+Thunder Cradle

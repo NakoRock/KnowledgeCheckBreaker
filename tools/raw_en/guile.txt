@@ -1,0 +1,62 @@
+# guile|61|dd32b70a
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Full Bullet Magnum
+Burning Straight
+Spinning Back Knuckle
+Knee Bazooka
+Rolling Sobat
+Rolling Sobat
+Reverse Spin Kick
+Guile High Kick
+Recoil Cannon
+Double Shot
+Drake Fang
+Phantom Cutter
+L Sonic Boom
+(Perfect timing) L Sonic Boom
+M Sonic Boom
+(Perfect timing) M Sonic Boom
+H Sonic Boom
+(Perfect timing) H Sonic Boom
+OD Sonic Boom
+L Somersault Kick
+(Perfect timing) L Somersault Kick
+M Somersault Kick
+(Perfect timing) M Somersault Kick
+H Somersault Kick
+(Perfect timing) H Somersault Kick
+OD Somersault Kick
+L Sonic Blade
+M Sonic Blade
+H Sonic Blade
+OD L Sonic Blade
+OD M Sonic Blade
+OD H Sonic Blade
+L Sonic Cross
+(Perfect timing)L Sonic Cross
+M Sonic Cross
+(Perfect timing)M Sonic Cross
+H Sonic Cross
+(Perfect timing)H Sonic Cross
+OD Sonic Cross1
+OD Sonic Cross2
+Sonic Break(Single shot)
+Sonic Break(Variation)
+OD Sonic Break
+SA1 Sonic Hurricane(Up)
+SA1 Sonic Hurricane(Side)
+SA3 Crossfire Somersault
+CA Crossfire Somersault
+Dragon Suplex
+Judo Throw

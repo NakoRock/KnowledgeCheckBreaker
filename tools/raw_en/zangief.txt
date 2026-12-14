@@ -1,0 +1,47 @@
+# zangief|46|7ffe3a76
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Punch(Charged)
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Hellstab
+Knee Hammer
+Headbutt
+Cyclone Wheel Kick
+Smetana Dropkick
+Machine Gun Chops(2)
+Machine Gun Chops(3)
+Power Stomps(1)
+Power Stomps(2)
+Power Stomps(3)
+Double Lariat
+OD Double Lariat
+L Screw Piledriver
+M Screw Piledriver
+H Screw Piledriver
+OD Screw Piledriver
+Russian Suplex
+OD Russian Suplex
+Siberian Express(Close range)
+OD Siberian Express(Close range)
+Siberian Express(Far range)
+OD Siberian Express(Far range)
+Tundra Storm
+SA1 Aerial Russian Slam
+SA2 Cyclone Lariat(Charged)
+SA3 Bolshoi Storm Buster
+CA Bolshoi Storm Buster
+Bodyslam
+Capture Suplex
+German Suplex
+Spinebuster
+Russian Drop
+Brain Buster

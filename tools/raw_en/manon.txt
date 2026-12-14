@@ -1,0 +1,44 @@
+# manon|43|6175e531
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Révérence
+Tomoe Derrière
+À Terre
+En Haut(1)
+En Haut(2)
+Temps Lié
+Allongé
+L Manège Doré(Attack changes according to Medal level)
+M Manège Doré(Attack changes according to Medal level)
+H Manège Doré(Attack changes according to Medal level)
+OD Manège Doré(Attack changes according to Medal level)
+L Rond-point
+M Rond-point
+H Rond-point
+OD Rond-point
+L Dégagé
+M Dégagé
+H Dégagé
+OD Dégagé
+L Renversé(Attack changes according to Medal level)
+M Renversé(Attack changes according to Medal level)
+H Renversé(Attack changes according to Medal level)
+OD Renversé(Attack changes according to Medal level)
+Grand Fouetté
+OD Grand Fouetté
+SA1 Arabesque
+SA2 Étoile
+SA3 Pas de Deux
+CA Pas de Deux
+Ouchi Gari
+Uchi Mata

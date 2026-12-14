@@ -1,0 +1,49 @@
+# ryu|48|539215ad
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Collarbone Breaker
+Solar Plexus Strike
+Short Uppercut
+Axe Kick
+Whirlwind Kick
+High Double Strike
+Fuwa Triple Strike(2)
+Fuwa Triple Strike(3)
+L Hadoken
+M Hadoken
+H Hadoken
+OD Hadoken
+L Shoryuken
+M Shoryuken
+H Shoryuken
+OD Shoryuken
+L Tatsumaki Senpu-kyaku
+M Tatsumaki Senpu-kyaku
+H Tatsumaki Senpu-kyaku
+OD Tatsumaki Senpu-kyaku
+L High Blade Kick
+M High Blade Kick
+H High Blade Kick
+OD High Blade Kick
+L Hashogeki
+M Hashogeki
+H Hashogeki
+OD Hashogeki
+SA1 Shinku Hadoken
+SA2 Shin Hashogeki（Lv1）
+SA2 Shin Hashogeki（Lv2）
+SA2 Shin Hashogeki（Lv3）
+SA3 Shin Shoryuken
+CA Shin Shoryuken
+Shoulder Throw
+Somersault Throw

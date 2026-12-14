@@ -1,0 +1,42 @@
+# cammy|41|166091bb
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Lift Uppercut
+Delayed Ripper
+Assault Blade
+Lift Combination
+Swing Combination
+L Spiral Arrow
+M Spiral Arrow
+H Spiral Arrow
+H Spiral Arrow(Charged)
+OD Spiral Arrow
+L Cannon Spike
+M Cannon Spike
+H Cannon Spike
+H Cannon Spike(Charged)
+OD Cannon Spike
+L Quick Spin Knuckle
+M Quick Spin Knuckle
+H Quick Spin Knuckle
+OD Quick Spin Knuckle
+Razor's Edge Slicer
+Razor's Edge Slicer(Charged)
+OD Razor's Edge Slicer
+SA1 Spin Drive Smasher
+SA2 Killer Bee Spin
+SA2 Aerial Killer Bee Spin
+SA3 Delta Red Assault
+CA Delta Red Assault
+Rough Landing
+Delta Throw

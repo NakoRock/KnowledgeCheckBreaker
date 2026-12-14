@@ -1,0 +1,37 @@
+# aki|36|b1a7d68f
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Pu Lao
+Chi Wen
+Qiu Niu
+Hun Dun(2)
+Qiong Qi (2)
+Nightshade Pulse
+Nightshade Chaser
+OD Nightshade Pulse
+OD Nightshade Chaser
+Orchid Spring
+Toxic Wreath
+L Serpent Lash
+M Serpent Lash
+H Serpent Lash
+OD Serpent Lash
+Venomous Fang
+Heel Strike
+Entrapment
+SA1 Deadly Implication
+SA2 Tainted Talons
+SA3 Claws of Ya Zi
+CA Claws of Ya Zi
+Whisper
+Gluttony

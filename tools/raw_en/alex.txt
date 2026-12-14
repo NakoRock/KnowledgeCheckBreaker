@@ -1,0 +1,52 @@
+# alex|51|2be2df2a
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Punch(Charged)
+Standing Heavy Kick
+Standing Heavy Kick(Charged)
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+L Slashing Elbow
+M Slashing Elbow
+H Slashing Elbow
+Palm Jab
+Shoulder Launcher
+Heavy Lariat
+Heavy Lariat(Charged)
+Air Stampede
+Sweep Combination(1)
+Sweep Combination(2)
+Hyper Takedown
+Dangerous Armbar
+Chop
+Oblique Stomp
+Palm Strikes
+Twisted Drop
+L Flash Axe
+M Flash Axe
+Flash Chop
+OD Flash Chop
+L Aerial Knee Smash
+M Aerial Knee Smash
+H Aerial Knee Smash
+OD Aerial Knee Smash
+L Power Bomb
+M Power Bomb
+H Power Bomb
+OD Power Bomb
+Power Drop
+OD Power Drop
+SA1 Raging Spear
+SA2 Sledgecross Hammer
+SA3 The Final Prison
+CA The Final Prison
+Arm Lock
+Guillotine Hammer
+Illegal Knees

@@ -1,0 +1,53 @@
+# ed|52|f2f9bb06
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Psycho Knuckle(Lv1)
+Psycho Knuckle(Lv2)
+Cobra Punch
+Flicker Combination(2)
+Flicker Combination(3)
+Body Blow Combination
+Hitman Combination(2)
+Hitman Combination(3)
+Low Smash Combination
+Psycho Spark
+OD Psycho Spark
+L Psycho Shoot
+M Psycho Shoot
+H Psycho Shoot
+OD L Psycho Shoot
+OD M Psycho Shoot
+OD H Psycho Shoot
+L Psycho Uppercut
+M Psycho Uppercut
+H Psycho Uppercut
+OD Psycho Uppercut
+L Psycho Blitz
+M Psycho Blitz
+H Psycho Blitz
+OD Psycho Blitz
+L Psycho Flicker
+L Psycho Flicker (Charged)
+M Psycho Flicker
+M Psycho Flicker (Charged)
+H Psycho Flicker
+H Psycho Flicker (Charged)
+OD Psycho Flicker
+Kill Switch Break
+Kill Switch Chaser
+SA1 Psycho Storm
+SA2 Psycho Cannon
+SA3 Psycho Chamber
+CA Psycho Chamber
+Face Buster
+Rib Crusher

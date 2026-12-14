@@ -1,0 +1,56 @@
+# ken|55|dba83cbc
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Thunder Kick
+Forward Step Kick
+Chin Buster
+Triple Flash Kicks (2)
+Triple Flash Kicks (3)
+L Hadoken
+M Hadoken
+H Hadoken
+OD Hadoken
+L Shoryuken
+M Shoryuken
+H Shoryuken
+OD Shoryuken
+[Quick Dash] Shoryuken
+L Tatsumaki Senpu-kyaku
+M Tatsumaki Senpu-kyaku
+H Tatsumaki Senpu-kyaku
+OD Tatsumaki Senpu-kyaku
+[Quick Dash] Tatsumaki Senpu-kyaku
+L Dragonlash Kick
+M Dragonlash Kick
+H Dragonlash Kick
+OD Dragonlash Kick
+[Quick Dash] Dragonlash Kick
+L Jinrai Kick
+M Jinrai Kick
+H Jinrai Kick
+OD Jinrai Kick
+Kazekama Shin Kick
+OD Kazekama Shin Kick
+Kasai Thrust Kick
+Gorai Axe Kick
+OD Gorai Axe Kick
+Kasai Thrust Kick
+Senka Snap Kick
+OD Senka Snap Kick
+Kasai Thrust Kick
+SA1 Dragonlash Flame
+SA2 Shippu Jinrai-kyaku
+SA3 Shinryu Reppa
+CA Shinryu Reppa
+Knee Strikes
+Hell Wheel

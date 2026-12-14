@@ -1,0 +1,6 @@
+Python が見つかりません。配布 zip をもう一度、そのまま SF6 のフォルダに展開してください（KnowledgeCheckBreaker\python フォルダが入っています）。
+または Python 3.9 以上を https://www.python.org/ から入れてください（インストール時に "Add python.exe to PATH" にチェック）。
+
+Python was not found. Extract the release zip into the SF6 folder again (it includes KnowledgeCheckBreaker\python),
+or install Python 3.9+ from https://www.python.org/ and check "Add python.exe to PATH".
+

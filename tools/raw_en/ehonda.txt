@@ -1,0 +1,42 @@
+# ehonda|41|c06fcfbe
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Harai Kick
+Power Stomp
+Double Slaps
+Toko Shizume
+L Hundred Hand Slap
+M Hundred Hand Slap
+H Hundred Hand Slap
+OD Hundred Hand Slap
+L Sumo Headbutt
+M Sumo Headbutt
+H Sumo Headbutt
+OD Sumo Headbutt
+L Oicho Throw
+M Oicho Throw
+H Oicho Throw
+OD Oicho Throw
+Teppo Triple Slap(1)
+Teppo Triple Slap(2)
+OD Teppo Triple Slap(1)
+OD Teppo Triple Slap(2)
+Taiho Cannon Lift
+OD Taiho Cannon Lift
+Neko Damashi
+SA1 Show of Force
+SA2 Ultimate Killer Head Ram
+SA3 The Final Bout
+CA The Final Bout
+Saba Ori
+Tawara Throw

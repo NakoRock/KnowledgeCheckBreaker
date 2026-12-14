@@ -1,0 +1,4207 @@
+"""Knowledge Check Breaker — SF6 確反見逃しチェッカー（解析側）
+
+sf6_punish_capture.lua が保存した sf6punish_*.json を読み、
+「ガード後に確定反撃を入れられたのに入れていない場面」を一覧にした HTML を作る。
+
+使い方:
+  python sf6_punish.py watch            # SF6のフォルダを監視し、新しいリプレイが保存されるたびに自動解析
+  python sf6_punish.py analyze FILE     # 1ファイルだけ解析
+標準ライブラリのみで動く（Python 3.9+）。
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import glob
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from dataclasses import dataclass, field, replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+__version__ = "1.2.0"
+APP_NAME = "Knowledge Check Breaker"
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_CONFIG = os.path.join(HERE, "punish_config.json")
+DEFAULT_FRAMEDATA = os.path.join(HERE, "framedata.json")
+DEFAULT_REPORT_DIR = os.path.join(HERE, "reports")
+DEFAULT_LEARNED = os.path.join(HERE, "learned_moves.json")
+DEFAULT_EXCLUDED = os.path.join(HERE, "excluded_moves.json")  # レポート画面で「反撃に使わない」にした技
+
+LIVE_FIGHT_ST = 4  # 実際に操作できる状態
+
+# キャラID → 名前（punish_config.json の characters のキーに使う）
+CHAR_NAMES = {
+    1: "Ryu", 2: "Luke", 3: "Kimberly", 4: "Chun-Li", 5: "Manon", 6: "Zangief", 7: "JP",
+    8: "Dhalsim", 9: "Cammy", 10: "Ken", 11: "Dee Jay", 12: "Lily", 13: "AKI", 14: "Rashid",
+    15: "Blanka", 16: "Juri", 17: "Marisa", 18: "Guile", 19: "Ed", 20: "E Honda", 21: "Jamie",
+    22: "Akuma", 25: "Sagat", 26: "M Bison", 27: "Terry", 28: "Mai", 29: "Elena",
+    30: "C.Viper", 31: "Alex", 32: "Ingrid", 33: "Yasmine", 34: "Arjun",
+}
+
+# 表示言語。punish_config.json の "language"（"en" / "ja"、既定 "en"）を main() で反映する
+LANG = "en"
+
+
+def L(ja: str, en: str) -> str:
+    """表示文字列を今の言語で選ぶ。"""
+    return ja if LANG == "ja" else en
+
+
+def set_language(cfg: dict | None) -> str:
+    global LANG
+    LANG = "ja" if str((cfg or {}).get("language") or "en").lower().startswith("ja") else "en"
+    return LANG
+
+
+# act_st のうち「技を出している最中（行動不能）」とみなすもの
+BUSY_ACT_ST = {"ATCK", "SPECIAL"}
+
+ACT_ST_JA = {
+    "FOOTWORK": "立ち",
+    "WALK": "歩き",
+    "DASH": "ダッシュ",
+    "JUMP": "ジャンプ",
+    "JUMP_NORM": "ジャンプ",
+    "JUMP_LAND": "着地",
+    "SIT": "しゃがみ",
+    "SITD": "しゃがみ",
+    "ATCK": "攻撃",
+    "SPECIAL": "必殺技",
+    "DEF": "ガード",
+    "PARRY": "パリィ",
+    "CATCH": "投げ",
+    "HOLD": "投げ",
+    "DAMAGE": "被弾",
+}
+ACT_ST_EN = {
+    "FOOTWORK": "Stand", "WALK": "Walk", "DASH": "Dash", "JUMP": "Jump", "JUMP_NORM": "Jump",
+    "JUMP_LAND": "Land", "SIT": "Crouch", "SITD": "Crouch", "ATCK": "Attack", "SPECIAL": "Special",
+    "DEF": "Block", "PARRY": "Parry", "CATCH": "Throw", "HOLD": "Throw", "DAMAGE": "Hit",
+}
+
+# 技名の英語表示。公式の技名（日本語、内部のキー）→ 英語版公式サイトの技名。framedata.json の name_en から作る
+_EN_MOVES: dict = {}
+_STRENGTH_EN = {"弱": "L", "中": "M", "強": "H", "OD": "OD"}
+_STRENGTH_WORD = {"弱": "Light", "中": "Medium", "強": "Heavy"}
+_POS_EN = {"立ち": "Standing", "しゃがみ": "Crouching", "ジャンプ": "Jumping",
+           "垂直ジャンプ": "Neutral Jumping", "斜めジャンプ": "Diagonal Jumping"}
+
+
+def register_en_names(framedata: dict | None) -> None:
+    for c in (framedata or {}).values():
+        for m in c.get("moves", []):
+            if m.get("name_en"):
+                _EN_MOVES.setdefault(m["name"], m["name_en"])
+
+
+def _base_en(base: str) -> str:
+    """強さの付かない必殺技名（昇龍拳）の英語名（Shoryuken）。"""
+    if base in _EN_MOVES:
+        return _EN_MOVES[base]
+    for ja, en in _EN_MOVES.items():
+        if re.sub(r"^(弱|中|強|OD)\s*", "", ja) == base:
+            return re.sub(r"^(L|M|H|OD)\s+", "", en)
+    return base
+
+
+def move_label(name):
+    """技名を表示用に（英語表示なら英語名に）する。内部では日本語の公式名をキーに使う。"""
+    if name and re.search(r"_CTA_(DASH|RUSH)$", name):
+        return L("ドライブラッシュ", "Drive Rush")  # キャンセルドライブラッシュ（ゲーム内部の名前のまま出さない）
+    if not name or LANG == "ja":
+        return name
+    if name in _EN_MOVES:
+        return _EN_MOVES[name]
+    if name in STATE_EN:
+        return STATE_EN[name]
+    m = re.match(r"^必殺技#(\d+)(?:（(弱|中|強|OD)）)?$", name)
+    if m:
+        return f"Special #{m.group(1)}" + (f" ({_STRENGTH_EN[m.group(2)]})" if m.group(2) else "")
+    m = re.match(r"^(.*) のどれか$", name)
+    if m:
+        body = m.group(1)
+        ell = body.endswith("…")
+        body = body[:-1] if ell else body
+        return "one of " + " / ".join(move_label(x) for x in body.split("／")) + ("…" if ell else "")
+    m = re.match(r"^技#(\d+)$", name)
+    if m:
+        return f"Move #{m.group(1)}"
+    m = re.match(r"^(弱|中|強)([PK])（([A-Za-z]+)）$", name)
+    if m:
+        return f"{_STRENGTH_EN[m.group(1)]}{m.group(2)} ({m.group(3)})"
+    m = re.match(r"^(.+)（(\d)段目）$", name)
+    if m:
+        return f"{move_label(m.group(1))} (hit {m.group(2)})"
+    m = re.match(r"^(立ち|しゃがみ|垂直ジャンプ|斜めジャンプ|ジャンプ)(弱|中|強)([PK])$", name)
+    if m:
+        return f"{_POS_EN[m.group(1)]} {_STRENGTH_WORD[m.group(2)]} {'Punch' if m.group(3) == 'P' else 'Kick'}"
+    m = re.match(r"^(\d)(弱|中|強)([PK])$", name)
+    if m:
+        return f"{m.group(1)}{_STRENGTH_EN[m.group(2)]}{m.group(3)}"
+    if name in ("前投げ", "後ろ投げ"):
+        return "Forward Throw" if name == "前投げ" else "Back Throw"
+    m = re.match(r"^(.+)（(弱|中|強|OD)）$", name)
+    if m:
+        return f"{_base_en(m.group(1))} ({_STRENGTH_EN[m.group(2)]})"
+    return name
+
+
+def opt_label(o) -> str:
+    """反撃候補の表示「技名（発生F）」。"""
+    return L(f"{move_label(o.name)}（{o.startup}F）", f"{move_label(o.name)} ({o.startup}F)")
+
+
+# ---------------------------------------------------------------------------
+# データ読み込み
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Frame:
+    stage_timer: int
+    round: int
+    round_timer: int | None
+    fight_st: int
+    p: tuple  # (p1 dict, p2 dict)
+    wall: float | None = None  # このフレームの時刻（1970年からの秒）。動画との同期に使う
+
+
+@dataclass
+class Replay:
+    path: str
+    info: dict
+    frames: list  # list[Frame]
+    act_st_names: dict  # int -> name
+
+    def char_id(self, side: int):
+        return self.info.get(f"p{side + 1}_char_id")
+
+    def name(self, side: int):
+        return self.info.get(f"p{side + 1}_name") or f"P{side + 1}"
+
+
+BOX_COLS = ("atk_x", "thr_x", "hurt_x", "thurt_x", "shot_x")
+
+
+def load_replay(path: str) -> Replay:
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    if raw.get("format") != "sf6punish":
+        raise ValueError(L(f"{path}: sf6_punish_capture.lua の出力ではありません", f"{path}: not a sf6_punish_capture.lua capture"))
+    missing = raw.get("missing_value", -99999)
+    cols = raw["columns"]
+    idx = {c: i for i, c in enumerate(cols)}
+    pcols = [c[3:] for c in cols if c.startswith("p1.")]
+
+    def val(row, name):
+        v = row[idx[name]] if idx.get(name) is not None and idx[name] < len(row) else None
+        if v is None or v == missing:
+            return None
+        return v
+
+    box_cols = [c for c in BOX_COLS if c in pcols]
+    info = raw.get("info") or {}
+    wall_base = info.get("wall_base")
+    if isinstance(wall_base, bool) or not isinstance(wall_base, (int, float)):
+        wall_base = None
+    frames = []
+    for row in raw.get("frames") or []:  # 空の配列は null で保存されることがある
+        players = []
+        for side in ("p1", "p2"):
+            p = {c: val(row, f"{side}.{c}") for c in pcols}
+            for c in box_cols:
+                # 大きさゼロの「空の判定」は座標がちょうど 0.0 になる（古い記録スクリプトが読んでいた）。判定なしとして扱う
+                if p[c] == 0:
+                    p[c] = None
+            players.append(p)
+        frames.append(Frame(
+            stage_timer=int(val(row, "stage_timer") or 0),
+            round=int(val(row, "round") or 0),
+            round_timer=val(row, "round_timer"),
+            fight_st=int(val(row, "fight_st") or 0),
+            p=(players[0], players[1]),
+        ))
+        wall_ms = val(row, "wall_ms")
+        if wall_base is not None and isinstance(wall_ms, (int, float)):
+            frames[-1].wall = wall_base + wall_ms / 1000.0
+    fill_walls(frames, info.get("wall_ticks"))
+    check_names(info)
+    names = {}
+    for k, v in (raw.get("info", {}).get("act_st_names") or {}).items():
+        try:
+            names[int(k)] = v
+        except ValueError:
+            pass
+    return Replay(path=path, info=info, frames=frames, act_st_names=names)
+
+
+def valid_replay_id(rid) -> bool:
+    """記録スクリプトが読めたリプレイID（"nil" や空は、再生中のリプレイを特定できなかったもの）。"""
+    return isinstance(rid, str) and rid.strip() not in ("", "nil", "noid", "live")
+
+
+def _norm_char(s) -> str:
+    return re.sub(r"[^0-9a-z]", "", str(s).lower())
+
+
+def _rep_char_match(vals, char_id):
+    """リプレイ一覧に書かれた側のキャラ（rep_chars の値）が、記録したキャラ char_id と同じか。
+    True = 同じ / False = 違う / None = 判断できない（数字だけで食い違うときは、番号の体系が違うかもしれないので判断しない）。"""
+    if char_id is None or not isinstance(vals, (list, tuple)) or not vals:
+        return None
+    try:
+        cid = int(char_id)
+    except (TypeError, ValueError):
+        return None
+    cname = _norm_char(CHAR_NAMES.get(cid, ""))
+    said = None
+    for v in vals:
+        if isinstance(v, bool) or v is None:
+            continue
+        if isinstance(v, (int, float)) or (isinstance(v, str) and v.strip().isdigit()):
+            if int(v) == cid:
+                return True
+            continue
+        n = _norm_char(v)
+        if not n or not cname:
+            continue
+        if n == cname or (len(n) >= 3 and (n in cname or cname in n)):
+            return True
+        said = False
+    return said
+
+
+def check_names(info: dict) -> None:
+    """プレイヤー名が、記録した試合のものか確かめる。
+    記録スクリプトはリプレイ一覧から名前を読むが、対戦直後の結果画面から再生したときなどはリプレイIDが無く、
+    前に開いたリプレイの名前が残っていることがある。リプレイ一覧のキャラ（rep_chars）と記録したキャラを比べ、
+    逆なら入れ替え、違う試合なら名前を捨てる。比べられず、リプレイIDも読めなかった（"nil"）ときは名前を信用しない。"""
+    if not (info.get("p1_name") or info.get("p2_name")):
+        return
+    rc = info.get("rep_chars") if isinstance(info.get("rep_chars"), dict) else {}
+    c1, c2 = info.get("p1_char_id"), info.get("p2_char_id")
+    straight = (_rep_char_match(rc.get("p1"), c1), _rep_char_match(rc.get("p2"), c2))
+    crossed = (_rep_char_match(rc.get("p1"), c2), _rep_char_match(rc.get("p2"), c1))
+
+    def ok(pair):
+        return True in pair and False not in pair
+
+    if ok(straight):
+        return
+    if ok(crossed):
+        info["p1_name"], info["p2_name"] = info.get("p2_name"), info.get("p1_name")
+        info["names_swapped"] = True
+        return
+    if False in straight or ("replay_id" in info and not valid_replay_id(info.get("replay_id"))):
+        info["names_dropped"] = [info.pop("p1_name", None), info.pop("p2_name", None)]
+
+
+def fill_walls(frames: list, ticks) -> None:
+    """時刻の無いフレームを補う。ticks は記録スクリプトの info.wall_ticks（[記録の何フレーム目(1始まり), その秒]）。
+    時刻のあるフレームと秒の切り替わりを目印にして、間を比例で埋める（端は 60F = 1秒で延ばす）。"""
+    if all(f.wall is not None for f in frames):
+        return
+    anchors = {}
+    for t in ticks or []:
+        if isinstance(t, (list, tuple)) and len(t) == 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in t):
+            i = int(t[0]) - 1
+            if 0 <= i < len(frames):
+                anchors.setdefault(i, float(t[1]))
+    for i, f in enumerate(frames):
+        if f.wall is not None:
+            anchors[i] = f.wall
+    if not anchors:
+        return
+    idx = sorted(anchors)
+    for i, f in enumerate(frames):
+        if f.wall is not None:
+            continue
+        k = bisect.bisect_left(idx, i)
+        a = idx[k - 1] if k > 0 else None
+        b = idx[k] if k < len(idx) else None
+        if a is not None and b is not None and b > a:
+            f.wall = anchors[a] + (i - a) * (anchors[b] - anchors[a]) / (b - a)
+        elif a is not None:
+            f.wall = anchors[a] + (i - a) / 60.0
+        elif b is not None:
+            f.wall = anchors[b] - (b - i) / 60.0
+
+
+def split_rounds(rep: Replay) -> dict:
+    """ラウンドごとに、操作可能状態のフレームを stage_timer 順に並べる。"""
+    rounds: dict[int, list] = {}
+    for fr in rep.frames:
+        if fr.fight_st != LIVE_FIGHT_ST:
+            continue
+        rounds.setdefault(fr.round, []).append(fr)
+    for k, lst in rounds.items():
+        lst.sort(key=lambda f: f.stage_timer)
+        dedup = []
+        for f in lst:
+            if dedup and dedup[-1].stage_timer == f.stage_timer:
+                dedup[-1] = f
+            else:
+                dedup.append(f)
+        rounds[k] = dedup
+    return rounds
+
+
+def frame_gap_ratio(frames: list) -> float:
+    if len(frames) < 2:
+        return 0.0
+    gaps = sum(1 for a, b in zip(frames, frames[1:]) if b.stage_timer - a.stage_timer > 1)
+    return gaps / (len(frames) - 1)
+
+
+# ---------------------------------------------------------------------------
+# 技名（任意）
+# ---------------------------------------------------------------------------
+
+def load_move_names(moves_dir: str | None, char_id) -> dict:
+    """shotokan-sf6/mods の data/sf6_moves/<id>_<Name>.json があれば action_id → 技名 を返す。"""
+    if not moves_dir or char_id is None:
+        return {}
+    for path in glob.glob(os.path.join(moves_dir, f"{int(char_id):02d}_*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            return {int(k): v.get("name", "") for k, v in d.get("moves", {}).items()}
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def load_char_names(moves_dir: str | None) -> dict:
+    names = dict(CHAR_NAMES)
+    if not moves_dir:
+        return names
+    path = os.path.join(moves_dir, "char_names.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            names.update({int(k): v for k, v in json.load(f).items()})
+    except (OSError, ValueError):
+        pass
+    return names
+
+
+# ---------------------------------------------------------------------------
+# 解析本体
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PunishOption:
+    name: str
+    startup: int
+    max_distance: float
+    resource: str | None = None   # None / "OD" / "DI" / "SA1" / "SA2" / "SA3" / "CA"
+    category: str = ""
+    kind: str = "strike"          # "strike"（打撃）/ "throw"（投げ）
+    learned: bool = False         # True = 当たり判定から実測した技（max_distance は実測リーチ）
+    official_names: tuple = ()    # 実測した技に対応しそうな公式データの技名
+    samples: int = 0
+    reach_profile: tuple = ()     # 実測した技: 発生から 0,1,2…F 後の攻撃判定の先端（前進する技は伸びていく）
+
+
+# ゲージ条件（ドライブ 10000 = 1本、SA 10000 = 1本）
+SUPER_COST = {"SA1": 10000, "SA2": 20000, "SA3": 30000, "CA": 30000, "SA": 10000}
+OD_COST = 20000
+CA_HP_LIMIT = 2500  # 体力25%以下（体力10000のキャラ基準）
+
+
+def load_framedata(path: str | None = DEFAULT_FRAMEDATA) -> dict:
+    if not path or not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f).get("characters", {})
+
+
+@dataclass
+class BlockEvent:
+    defender: int            # 0 = P1, 1 = P2
+    round: int               # 0始まり
+    round_timer: int | None  # 画面のラウンドタイマー（ガード開始時）
+    stage_timer: int         # ガード開始時
+    attacker_action: int | None
+    attacker_action_frame: int | None
+    distance: float | None
+    advantage: int | None    # ガードした側から見た有利フレーム（+なら反撃の猶予がある）
+    advantage_source: str    # "observed" / "estimated"
+    outcome: str             # "pending" / "missed" / "punished" / "not_punishable" / "pressure" / "unknown"
+    best_option: str | None = None
+    attacker_move_name: str | None = None
+    punish_damage: int | None = None
+    punish_counter: bool = False
+    defender_did: str = ""
+    note: str = ""
+    defender_burnout: bool = False
+    defender_drive: int | None = None
+    defender_super: int | None = None
+    defender_hp: int | None = None
+    distances: list = field(default_factory=list)  # ガードが解けてからの各フレームの距離（技が当たる時点の距離で判定する）
+    gaps: list = field(default_factory=list)   # 自分の位置から相手のやられ判定までの距離（ガードが解けたフレームから順に）
+    tgaps: list = field(default_factory=list)  # 同じく相手の投げられ判定まで
+    fastest_option: str | None = None
+    option_count: int = 0
+    # 連携の隙間（相手が攻撃を続けたまま、ガード硬直が明けてから次の攻撃が当たるまで）
+    gap_frames: int | None = None     # 隙間のF数（発生がこれ以下の技なら割り込める）
+    gap_hit: bool = False             # 次の攻撃を被弾した（ガードではなく）
+    gap_pressed: bool = False         # 隙間で自分が技を出していた
+    gap_outcome: str | None = None    # interruptible / crushed / trap / trap_crushed / unverified / interrupted
+    next_action: int | None = None    # 隙間の後に当たった相手の技
+    next_move_name: str | None = None
+    gap_link: bool = False            # 相手が一度動ける状態に戻ってから技を出し直した隙間（キャンセルではない）
+    via_actions: list = field(default_factory=list)  # 割り込み: キャンセルしてから当てられるまでに相手が出した行動（next_action の前）
+    via_move_names: list = field(default_factory=list)
+    # 打ち返し（相手の連携が不利で終わったあと、自分の番で技を出して攻めを取り返せたか）
+    turn_scanned: bool = False        # 連携が終わったあとの自分の行動を追った
+    turn_press_delay: int | None = None   # ガード硬直が明けてから自分が技を出すまでのF数（出さなければ None）
+    turn_press_action: int | None = None
+    turn_press_name: str | None = None
+    turn_result: str | None = None    # hit / guarded / trade / got_hit / blocked / None（何も起きなかった）
+    turn_opp_action: int | None = None    # 自分が被弾・ガードした相手の次の技
+    turn_opp_move_name: str | None = None
+    turn_did: str = ""
+    turn_contact: int | None = None   # ガード硬直が明けてから自分の技が当たる（ガードさせる）までのF数
+    turn_window: int | None = None    # 発生がこれ以下で届く技なら、相手の最速技より先に当たる
+    turn_opp_startup: int | None = None
+    turn_best: str | None = None
+    turn_option_count: int = 0
+    turn_outcome: str | None = None   # taken / missed / lost / whiff / none / unverified
+    turn_note: str = ""
+    turn_press_state: str | None = None   # 出した技の行動状態（ATCK / SPECIAL / SUPER / CATCH）
+    # 不利なのに暴れた（相手の連携が相手有利で終わったのに技を出した）
+    rev_gaps: list = field(default_factory=list)       # 相手が動けるようになったフレームから、相手の位置 → 自分のやられ判定まで
+    rev_tgaps: list = field(default_factory=list)      # 同じく自分の投げられ判定まで
+    rev_distances: list = field(default_factory=list)  # 同じく中心間の距離
+    mash_outcome: str | None = None   # crushed（潰された）/ lucky（結果オーライ）
+    mash_beater: str | None = None    # 先に当たっていた相手の技
+    mash_window: int | None = None    # 相手の技は発生がこれ以下なら先に当たる
+    mash_note: str = ""
+    blocked_action: int | None = None  # 最後にガードした相手の技（不利で終わった場面では、硬直明けの時点で相手は次の行動に移っている）
+    blocked_move_name: str | None = None
+    last_block_st: int | None = None   # 最後の技をガードしたフレームの stage_timer（連続ガードの最後）
+    punisher_action: int | None = None  # 確反・割り込みで当てた技（ガードした側の技）
+    punisher_move_name: str | None = None
+    turn_damage: int | None = None     # 打ち返しで当たったコンボのダメージ
+    turn_counter: bool = False         # 打ち返しがパニッシュカウンター
+    # 攻めていた側の行動（打ち返しの場面で、相手（攻めていた側）が技を出したか）
+    atk_press_delay: int | None = None   # 攻めていた側が動けるようになってから技を出すまでのF数
+    atk_press_action: int | None = None
+    atk_press_state: str | None = None
+    atk_press_name: str | None = None
+    # 攻めの反省（攻めていた側から見て、自分が被弾した場面）
+    atk_outcome: str | None = None     # punished（確反を取られた）/ interrupted（連携に割り込まれた）/ minus_press（不利で技を振った）/ slow_followup（出し直しが遅れた）
+    atk_damage: int | None = None
+    atk_counter: bool = False
+
+
+def _act_name(rep: Replay, p: dict):
+    st = p.get("act_st")
+    if st is None:
+        return None
+    return rep.act_st_names.get(int(st))
+
+
+def _is_busy(rep: Replay, p: dict) -> bool | None:
+    """技の最中か。act_st の名前が取れないときは None。"""
+    name = _act_name(rep, p)
+    if name is None:
+        return None
+    return name in BUSY_ACT_ST
+
+
+def _gt0(v) -> bool:
+    return v is not None and v > 0
+
+
+HIT_ACT_ST = {"DAMAGE", "HOLD"}  # 被弾・投げられ中
+
+
+def _got_hit(rep: Replay, prev: dict, cur: dict) -> bool:
+    """このフレームで攻撃を受けたか。ダウンする攻撃は「のけぞり時間」が 0 のまま被弾状態になるので、状態の変化でも見る。"""
+    if _gt0(cur.get("hitstun")) and not _gt0(prev.get("hitstun")):
+        return True
+    return _act_name(rep, cur) in HIT_ACT_ST and _act_name(rep, prev) not in HIT_ACT_ST
+
+
+def _hit_landed(prev_def: dict, cur_def: dict, prev_atk: dict, cur_atk: dict) -> bool:
+    """防御側が攻撃側に攻撃を当てたか。"""
+    if _gt0(cur_atk.get("hitstun")) and not _gt0(prev_atk.get("hitstun")):
+        return True
+    pc, cc = prev_def.get("combo_count") or 0, cur_def.get("combo_count") or 0
+    if cc > pc:
+        return True
+    ph, ch = prev_atk.get("hp"), cur_atk.get("hp")
+    if ph is not None and ch is not None and ch < ph and not _gt0(cur_atk.get("blockstun")):
+        return True
+    return False
+
+
+def _estimate_remaining(p: dict) -> int | None:
+    """攻撃側の残り硬直の推定（margin_frame が使えればそれ、なければ end_frame）。"""
+    af = p.get("action_frame")
+    if af is None:
+        return None
+    mf, ef = p.get("margin_frame"), p.get("end_frame")
+    if mf is not None and mf > 0 and mf >= af:
+        return int(mf - af)
+    if ef is not None and ef >= af:
+        return int(ef - af)
+    return None
+
+
+def _summarize_actions(rep: Replay, frames: list, side: int) -> str:
+    seq = []
+    for fr in frames:
+        n = _act_name(rep, fr.p[side])
+        label = (ACT_ST_JA if LANG == "ja" else ACT_ST_EN).get(n, n) if n else None
+        if label and (not seq or seq[-1] != label):
+            seq.append(label)
+    if not seq:
+        return ""
+    return "→".join(seq[:5]) + ("…" if len(seq) > 5 else "")
+
+
+def _measure_positions(frames: list, ev: "BlockEvent", def_free: int, end: int, defender: int) -> None:
+    """ガードが解けたフレームから end まで、相手との距離と、相手のやられ判定までの距離を記録する。"""
+    atk = 1 - defender
+    ev.distances = [
+        abs(f.p[atk]["posX"] - f.p[defender]["posX"])
+        for f in frames[def_free:end + 1]
+        if f.p[atk].get("posX") is not None and f.p[defender].get("posX") is not None
+    ]
+    x0 = frames[def_free].p[defender].get("posX")
+    ax0 = frames[def_free].p[atk].get("posX")
+    if x0 is not None and ax0 is not None:
+        toward = 1 if ax0 >= x0 else -1
+        for f in frames[def_free:end + 1]:
+            h, th = f.p[atk].get("hurt_x"), f.p[atk].get("thurt_x")
+            ev.gaps.append(None if h is None else toward * (h - x0))
+            ev.tgaps.append(None if th is None else toward * (th - x0))
+
+
+def _measure_gap(rep: Replay, frames: list, ev: "BlockEvent", def_free: int, press_at: int, defender: int) -> None:
+    """連携の隙間: ガード硬直が明けてから、相手の次の攻撃が当たる（硬直が始まる）までのF数。
+    実データでは攻撃判定が出たのと同じフレームに硬直が始まるので、そのフレームを「当たった瞬間」とする。"""
+    atk = 1 - defender
+    ev.gap_frames = frames[press_at].stage_timer - frames[def_free].stage_timer
+    ev.gap_hit = _got_hit(rep, frames[press_at - 1].p[defender], frames[press_at].p[defender])
+    ev.gap_pressed = any(_is_busy(rep, f.p[defender]) for f in frames[def_free:press_at + 1])
+    ev.next_action = frames[press_at].p[atk].get("action_id")
+    _measure_positions(frames, ev, def_free, press_at, defender)
+
+
+LINK_GAP_MAX = 10  # 技の出し直しを「連携」とみなす最大の隙間F（punish_config.json の link_gap_max_frames で変更可）
+
+
+def _find_link_contact(rep: Replay, frames: list, def_free: int, defender: int, cap: int) -> int | None:
+    """ガード硬直が明けてから cap F 以内に、相手の次の攻撃が当たった（ガード/被弾）フレーム。
+    先に自分の攻撃が当たった場合や、何も来なかった場合は None。"""
+    if cap <= 0:
+        return None
+    atk = 1 - defender
+    t0 = frames[def_free].stage_timer
+    for k in range(def_free + 1, len(frames)):
+        if frames[k].stage_timer - t0 > cap:
+            break
+        if _got_hit(rep, frames[k - 1].p[atk], frames[k].p[atk]):
+            return None
+        pd, cd = frames[k - 1].p[defender], frames[k].p[defender]
+        if (_gt0(cd.get("blockstun")) and not _gt0(pd.get("blockstun"))) or _got_hit(rep, pd, cd):
+            return k
+    return None
+
+
+PRESS_ACT_ST = {"ATCK", "SPECIAL", "SUPER", "CATCH"}  # 打ち返し: 自分が技（投げを含む）を出した
+TURN_SCAN_FRAMES = 20  # 相手が動けるようになってから何F先まで、自分の打ち返しを追うか
+
+
+def _restarted(prev: dict, cur: dict) -> bool:
+    """同じ action_id のまま、技を最後（硬直の終わり）まで出し終えて、もう一度はじめから出した。
+    action_id が変わらないので、フレーム番号が硬直の終わりから先頭に戻ったことで見分ける（途中で戻るループ動作は含めない）。"""
+    paf, caf = prev.get("action_frame"), cur.get("action_frame")
+    mf, ef = prev.get("margin_frame"), prev.get("end_frame")
+    lim = mf if mf is not None and mf > 0 else ef
+    return paf is not None and caf is not None and caf < paf and bool(lim) and paf >= lim - 1
+
+
+def _combo_damage(frames: list, k: int, dealer: int, victim: int) -> int | None:
+    """frames[k] で dealer の攻撃が victim に当たってから、そのコンボが終わるまでのダメージ（dealer の combo_damage の最大）。"""
+    dmg = 0
+    for fr in frames[k:min(len(frames), k + 300)]:
+        dmg = max(dmg, fr.p[dealer].get("combo_damage") or 0)
+        if fr is not frames[k] and not _gt0(fr.p[victim].get("hitstun")) and (fr.p[dealer].get("combo_count") or 0) == 0:
+            break
+    return dmg or None
+
+
+def _measure_turn(rep: Replay, frames: list, ev: "BlockEvent", def_free: int, atk_free: int, defender: int) -> None:
+    """相手の連携が終わったあと（ガード硬直が明けてから）、自分が技を出したか・先に当たったのはどちらかを記録する。
+    最初に起きたこと（自分の技が当たった/ガードさせた、相打ち、相手の技を被弾/ガードした）で止める。"""
+    if not rep.act_st_names:
+        return  # 行動状態の名前が無い古い記録では、技を出したか分からない
+    atk = 1 - defender
+    t0 = frames[def_free].stage_timer
+    end_t = frames[atk_free].stage_timer + TURN_SCAN_FRAMES
+    ev.turn_scanned = True
+    last = def_free
+    t_atk = frames[atk_free].stage_timer
+    for k in range(def_free, len(frames)):
+        f = frames[k]
+        if f.stage_timer > end_t:
+            break
+        last = k
+        if k >= atk_free and ev.atk_press_delay is None and _act_name(rep, f.p[atk]) in PRESS_ACT_ST:
+            # 攻めていた側が、動けるようになってから技を出した（出し直し・暴れ）
+            ev.atk_press_delay = f.stage_timer - t_atk
+            ev.atk_press_action = f.p[atk].get("action_id")
+            ev.atk_press_state = _act_name(rep, f.p[atk])
+        if k > def_free:
+            pd, cd, pa, ca = frames[k - 1].p[defender], f.p[defender], frames[k - 1].p[atk], f.p[atk]
+            me_hit = _got_hit(rep, pd, cd)
+            pressed = ev.turn_press_delay is not None
+            my_hit = pressed and _hit_landed(pd, cd, pa, ca)
+            if me_hit or my_hit:
+                ev.turn_result = "trade" if me_hit and my_hit else ("got_hit" if me_hit else "hit")
+                if me_hit:
+                    ev.turn_opp_action = ca.get("action_id")
+                if my_hit:
+                    ev.turn_contact = f.stage_timer - t0
+                    ev.turn_damage = _combo_damage(frames, k, defender, atk)
+                    ev.turn_counter = any(_gt0(fr.p[atk].get("counter_fw")) for fr in frames[k:k + 3])
+                break
+            if pressed and _gt0(ca.get("blockstun")) and not _gt0(pa.get("blockstun")):
+                ev.turn_result = "guarded"
+                ev.turn_contact = f.stage_timer - t0
+                break
+            if _gt0(cd.get("blockstun")) and not _gt0(pd.get("blockstun")):
+                ev.turn_result = "blocked"
+                ev.turn_opp_action = ca.get("action_id")
+                break
+        if ev.turn_press_delay is None and _act_name(rep, f.p[defender]) in PRESS_ACT_ST:
+            ev.turn_press_delay = f.stage_timer - t0
+            ev.turn_press_action = f.p[defender].get("action_id")
+            ev.turn_press_state = _act_name(rep, f.p[defender])
+    ev.turn_did = _summarize_actions(rep, frames[def_free:last + 1], defender)
+
+
+REV_POS_FRAMES = 40  # 不利なのに暴れた: 相手が動けるようになってから何F分、相手から見た位置を記録するか
+
+
+def _measure_rev_positions(frames: list, ev: "BlockEvent", atk_free: int, defender: int) -> None:
+    """相手が動けるようになったフレームから、相手の位置 → 自分のやられ判定・投げられ判定までの距離（_measure_positions の攻守逆）。"""
+    atk = 1 - defender
+    x0 = frames[atk_free].p[atk].get("posX")
+    me0 = frames[atk_free].p[defender].get("posX")
+    seg = frames[atk_free:atk_free + REV_POS_FRAMES]
+    ev.rev_distances = [abs(f.p[atk]["posX"] - f.p[defender]["posX"]) for f in seg
+                        if f.p[atk].get("posX") is not None and f.p[defender].get("posX") is not None]
+    if x0 is not None and me0 is not None:
+        toward = 1 if me0 >= x0 else -1
+        for f in seg:
+            h, th = f.p[defender].get("hurt_x"), f.p[defender].get("thurt_x")
+            ev.rev_gaps.append(None if h is None else toward * (h - x0))
+            ev.rev_tgaps.append(None if th is None else toward * (th - x0))
+
+
+CANCEL_ACT_ST = {"ATCK", "SPECIAL", "SUPER"}  # キャンセルで出す行動（通常技・必殺技・ドライブラッシュ・SA）
+
+
+def _move_names(rep: Replay, side: int) -> dict:
+    """action_id → ゲーム内部の技名。技名の表が読めていない古い記録では空。"""
+    cache = rep.__dict__.setdefault("_move_names", {})
+    if side not in cache:
+        names = (rep.info.get("move_names") or {}).get(f"p{side + 1}")
+        out = {}
+        if valid_name_table(names):
+            for k, v in names.items():
+                try:
+                    out[int(k)] = v
+                except ValueError:
+                    pass
+        cache[side] = out
+    return cache[side]
+
+
+# 技名のこの部分が新しく付いた切り替わりは、相手の入力ではなく技の続き（昇龍拳の START → END、空中技の着地、
+# ガードされたときの分岐 _Guard、ヒット時の分岐 _HIT、押しっぱなしの _Loop）
+_PHASE_TOKENS = {"END", "LAND", "LANDING", "GUARD", "HIT", "LOOP"}
+# 強さだけが変わる切り替わり（溜め段階・OD版への切り替わりなど）も同じ技の続き
+_STRENGTH_TOKENS = {"L", "M", "H", "MH", "OD", "EX", "MAX", "NORMAL", "START"}
+
+
+def _same_move_phase(prev_name: str, cur_name: str) -> bool:
+    """技名から、prev → cur が同じ技の続き（相手の入力によるキャンセルではない）か。"""
+    pt, ct = prev_name.upper().split("_"), cur_name.upper().split("_")
+    if any(t in _PHASE_TOKENS for t in ct):
+        return True
+    def base(ts):
+        return [t for t in ts if t not in _STRENGTH_TOKENS]
+    return base(pt) == base(ct)
+
+
+def _cancel_after(rep: Replay, frames: list, a: int, b: int, atk: int) -> int | None:
+    """frames[a+1:b] の間で、相手がガードさせた技からキャンセルして新しい行動（技・必殺技・ドライブラッシュ・SA）を
+    出したフレーム。キャンセルした時点で、その後どうするかは相手しだいなので確定反撃の場面ではなくなる。
+    技の続き（昇龍拳の START → END、着地、ガード時の分岐など）は別の action_id に切り替わっても技名で見分けて
+    キャンセルとはみなさない。技名の表が読めていない古い記録では見分けられないので、キャンセルは無いものとして扱う。"""
+    names = _move_names(rep, atk)
+    if not names:
+        return None
+    for k in range(a + 1, b):
+        prev, cur = frames[k - 1].p[atk], frames[k].p[atk]
+        aid, paid = cur.get("action_id"), prev.get("action_id")
+        if aid is None or aid == paid:
+            continue
+        af = cur.get("action_frame")
+        if af is None or af > 1:  # 前の動作からフレームが続いている = 技の後半への切り替わり
+            continue
+        st, pst = _act_name(rep, cur), _act_name(rep, prev)
+        if (st is not None and st not in CANCEL_ACT_ST) or (pst is not None and pst not in CANCEL_ACT_ST):
+            continue  # 動けるようになった・食らった・着地した など
+        pn, cn = names.get(paid), names.get(aid)
+        if not pn or not cn or _same_move_phase(pn, cn):
+            continue  # 同じ技の続き（名前が分からない動作も、キャンセルとは決めつけない）
+        return k
+    return None
+
+
+def _cancel_chain(frames: list, c: int, end: int, atk: int) -> list:
+    """キャンセルしてから end までに相手が出した行動の action_id（順に）。"""
+    out = []
+    for f in frames[c:end]:
+        aid = f.p[atk].get("action_id")
+        if aid is not None and (not out or out[-1] != aid):
+            out.append(aid)
+    return out
+
+
+def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> list:
+    atk = 1 - defender
+    max_window = int(cfg.get("max_window_frames", 90))
+    offset = int(cfg.get("advantage_offset", 0))
+    events = []
+    n = len(frames)
+    i = 1
+    while i < n:
+        d_prev, d_cur = frames[i - 1].p[defender], frames[i].p[defender]
+        if not (_gt0(d_cur.get("blockstun")) and not _gt0(d_prev.get("blockstun"))):
+            i += 1
+            continue
+        start = i
+        # ガード硬直が切れるまで進める（連続ガードは1つのイベントとしてまとめる）
+        # 途中で食らったら、そこで区切る（食らったときのヒットストップまでガードに含めると、
+        # 被弾中の時間を「相手の隙」と数えてしまう）
+        j = i
+        blocked_action = frames[start].p[atk].get("action_id")  # 最後にガードさせられた技
+        blocked_at = start
+        hit_in_string = False
+        while j < n and (_gt0(frames[j].p[defender].get("blockstun")) or _gt0(frames[j].p[defender].get("hitstop"))):
+            if j > start:
+                pd, cd = frames[j - 1].p[defender], frames[j].p[defender]
+                if _got_hit(rep, pd, cd):
+                    hit_in_string = True
+                    break
+                if (cd.get("blockstun") or 0) > (pd.get("blockstun") or 0):
+                    blocked_action = frames[j].p[atk].get("action_id")
+                    blocked_at = j
+            j += 1
+        if j >= n:
+            break
+        def_free = j
+        ev = BlockEvent(
+            defender=defender,
+            round=frames[start].round,
+            round_timer=frames[start].round_timer,
+            stage_timer=frames[start].stage_timer,
+            attacker_action=frames[def_free - 1].p[atk].get("action_id"),
+            attacker_action_frame=frames[def_free - 1].p[atk].get("action_frame"),
+            distance=None,
+            advantage=None,
+            advantage_source="observed",
+            outcome="unknown",
+            defender_burnout=bool(frames[def_free].p[defender].get("burnout")),
+            defender_drive=frames[def_free].p[defender].get("drive"),
+            defender_super=frames[def_free].p[defender].get("super"),
+            defender_hp=frames[def_free].p[defender].get("hp"),
+        )
+        ev.blocked_action = blocked_action
+        ev.last_block_st = frames[blocked_at].stage_timer
+        a_at_free, d_at_free = frames[def_free].p[atk], frames[def_free].p[defender]
+        if a_at_free.get("posX") is not None and d_at_free.get("posX") is not None:
+            ev.distance = abs(a_at_free["posX"] - d_at_free["posX"])
+
+        if hit_in_string:
+            # ガード硬直が切れたのと同じフレームに次の攻撃を食らった（隙間 0F。確反の場面ではない）
+            ev.outcome = "pressure"
+            ev.note = L("相手の連携が継続（確反ではない）", "Opponent continued pressure (not a punish)")
+            ev.defender_did = _summarize_actions(rep, frames[def_free:def_free + 1], defender)
+            _measure_gap(rep, frames, ev, def_free, def_free, defender)
+            events.append(ev)
+            i = def_free
+            continue
+
+        # 攻撃側が空中なら対象外（めくり・飛び込みなど）
+        if (a_at_free.get("posY") or 0) > 0.05:
+            ev.outcome = "not_punishable"
+            ev.note = L("相手が空中", "Opponent airborne")
+            events.append(ev)
+            i = def_free
+            continue
+
+        # 攻撃側が動けるようになるフレーム（atk_free）と、防御側の攻撃が当たったフレーム（hit_at）を探す
+        atk_free = None
+        hit_at = None
+        pressured = False
+        press_at = None
+        cur_action = frames[start].p[atk].get("action_id")
+        names_known = _is_busy(rep, frames[start].p[atk]) is not None
+        limit = min(n, def_free + max_window)
+        for k in range(start + 1, limit):
+            prev, cur = frames[k - 1], frames[k]
+            a_prev, a_cur = prev.p[atk], cur.p[atk]
+            if k >= def_free:
+                if hit_at is None and _hit_landed(prev.p[defender], cur.p[defender], a_prev, a_cur):
+                    hit_at = k
+                    break
+                # 防御側が再びガード/被弾 → 相手の連携が続いている
+                if k > def_free and (
+                    (_gt0(cur.p[defender].get("blockstun")) and not _gt0(prev.p[defender].get("blockstun")))
+                    or _got_hit(rep, prev.p[defender], cur.p[defender])
+                ):
+                    pressured = True
+                    press_at = k
+                    break
+            busy = _is_busy(rep, a_cur)
+            if names_known and busy is False:
+                atk_free = k
+                break
+            new_action = a_cur.get("action_id")
+            if new_action == cur_action and k >= def_free and _restarted(a_prev, a_cur):
+                atk_free = k  # 同じ技を出し終えてから、もう一度出した（立ち中P → 立ち中P など）
+                break
+            if new_action != cur_action:
+                is_cancel = False
+                mf, af = a_prev.get("margin_frame"), a_prev.get("action_frame")
+                if mf is not None and mf > 0 and af is not None:
+                    is_cancel = af < mf - 1
+                elif k < def_free:
+                    is_cancel = True  # 防御側がまだ固まっている間の技変化はキャンセル扱い
+                if is_cancel:
+                    cur_action = new_action
+                    continue
+                atk_free = k
+                break
+            if not names_known and k >= def_free and _gt0(a_cur.get("end_frame")) \
+                    and a_cur.get("action_frame") is not None and a_cur["action_frame"] >= a_cur["end_frame"]:
+                atk_free = k
+                break
+
+        if pressured:
+            window_frames = frames[def_free:press_at + 1]
+        else:
+            window_frames = frames[def_free:(atk_free if atk_free else (hit_at or limit)) + 1]
+        ev.defender_did = _summarize_actions(rep, window_frames, defender)
+
+        if hit_at is not None and (atk_free is None or hit_at <= atk_free + 1):
+            ev.punish_counter = any(_gt0(fr.p[atk].get("counter_fw")) for fr in frames[hit_at:hit_at + 3])
+            ev.punish_damage = _combo_damage(frames, hit_at, defender, atk)
+            ev.punisher_action = frames[hit_at].p[defender].get("action_id")
+            c = _cancel_after(rep, frames, blocked_at, hit_at, atk) if atk_free is None else None
+            if c is not None:
+                # 相手がガードさせた技からキャンセルして出した行動に当てた = 連携への割り込み（確反ではない）
+                ev.outcome = "pressure"
+                ev.gap_outcome = "interrupted"
+                ev.gap_pressed = True
+                ev.attacker_action = blocked_action
+                chain = _cancel_chain(frames, c, hit_at, atk)
+                ev.next_action = chain[-1] if chain else None
+                ev.via_actions = chain[:-1]
+                _measure_positions(frames, ev, def_free, hit_at, defender)
+            else:
+                ev.outcome = "punished"
+                rem = _estimate_remaining(a_at_free)
+                if rem is not None:
+                    ev.advantage = rem + offset
+                    ev.advantage_source = "estimated"
+            events.append(ev)
+            i = def_free
+            continue
+
+        if pressured:
+            ev.outcome = "pressure"
+            ev.note = L("相手の連携が継続（確反ではない）", "Opponent continued pressure (not a punish)")
+            _measure_gap(rep, frames, ev, def_free, press_at, defender)
+            events.append(ev)
+            i = def_free
+            continue
+
+        if atk_free is None:
+            ev.outcome = "unknown"
+            ev.note = L("相手の硬直終了を検出できず", "Could not detect end of opponent's recovery")
+            events.append(ev)
+            i = def_free
+            continue
+
+        if _cancel_after(rep, frames, blocked_at, atk_free, atk) is not None:
+            # ガードさせた技からキャンセルして連携を続けた（ドライブラッシュ・必殺技など）: その後どうするかは
+            # 相手しだいなので、確定反撃の場面としては数えない
+            ev.outcome = "pressure"
+            ev.note = L("相手がキャンセルして連携を継続（確反ではない）", "Opponent cancelled to continue (not a punish)")
+            events.append(ev)
+            i = def_free
+            continue
+
+        ev.advantage = frames[atk_free].stage_timer - frames[def_free].stage_timer + offset
+        link_at = _find_link_contact(rep, frames, def_free, defender, int(cfg.get("link_gap_max_frames", LINK_GAP_MAX)))
+        if link_at is not None:
+            # 技の出し直し（小P刻み→中足など）: ガード硬直が明けてから次の技が当たるまでを隙間として測る
+            ev.gap_link = True
+            _measure_gap(rep, frames, ev, def_free, link_at, defender)  # 位置は link_at まで記録（atk_free までを含む）
+        else:
+            _measure_positions(frames, ev, def_free, atk_free, defender)
+        # 連携が終わったあとの自分の行動: 有利なら judge_turn()（打ち返し）、不利・五分なら judge_mash()（暴れ）で判定する
+        _measure_turn(rep, frames, ev, def_free, atk_free, defender)
+        if ev.advantage <= 0:
+            _measure_rev_positions(frames, ev, atk_free, defender)
+        ev.outcome = "pending"  # judge() で missed / not_punishable を決める
+        events.append(ev)
+        i = def_free
+    return events
+
+
+# ---------------------------------------------------------------------------
+# 当たり判定からの技の実測（発生・リーチ）
+# ---------------------------------------------------------------------------
+# 自分が何もしていない（またはガード・被弾中の）状態から攻撃を始めた場面を拾い、
+# 「最初に攻撃判定が出たフレーム」＝発生、「攻撃判定の一番前の端 − 技を出した位置」＝リーチ として記録する。
+# 連携の2段目や派生技は、直前も攻撃中なので拾わない。
+
+LEARN_BUSY = {"ATCK", "SPECIAL", "SUPER"}
+LEARN_MAX_FRAMES = 120
+# これを超えるリーチは計測ミスとみなして捨てる（投げは最長のコマンド投げでも 2 前後）
+LEARN_MAX_REACH = {"strike": 8.0, "throw": 2.5}
+LEARN_MAX_SHOT_REACH = 20.0  # 飛び道具は画面端まで届くので別枠
+LEARN_PROFILE_FRAMES = 15  # 発生から何フレーム分、先端の位置を記録するか
+LEARNED_DB_VERSION = 4  # 計測方法を直したら上げる（古い実測データは捨てて、残っている記録から作り直す）
+
+
+SUPER_FREEZE_MIN = 20  # これ以上続けて相手が完全に止まっていたら SA の暗転とみなす
+
+
+def _freeze_frames(frames: list, i: int, k: int, other: int) -> int:
+    """frames[i..k] の間で、相手（other）が完全に止まっていた（暗転中の）フレーム数。"""
+    total = run = 0
+    keys = ("action_id", "action_frame", "posX", "hitstun", "blockstun")
+    for m in range(i + 1, k + 1):
+        a, b = frames[m - 1].p[other], frames[m].p[other]
+        if all(a.get(c) == b.get(c) for c in keys) and not (a.get("hitstop") or b.get("hitstop")):
+            run += 1
+            continue
+        if run >= SUPER_FREEZE_MIN:
+            total += run
+        run = 0
+    return total + (run if run >= SUPER_FREEZE_MIN else 0)
+
+
+def _learn_samples(rep: Replay) -> list:
+    """(キャラID, 技ID, 種類, 発生, 最大リーチ, ゲージ種別, 消費量, 発生から1Fごとのリーチ) のリスト。"""
+    out = []
+    if not rep.act_st_names:
+        return out
+    rounds = split_rounds(rep)
+
+    def busy(p):
+        st = p.get("act_st")
+        return st is not None and rep.act_st_names.get(int(st), "") in LEARN_BUSY
+
+    for side in (0, 1):
+        cid = rep.char_id(side)
+        if cid is None:
+            continue
+        for frames in rounds.values():
+            n = len(frames)
+            for i in range(1, n):
+                prev, cur = frames[i - 1].p[side], frames[i].p[side]
+                if not busy(cur) or busy(prev):
+                    continue
+                if (cur.get("posY") or 0) > 0.05 or cur.get("posX") is None or cur.get("action_id") is None:
+                    continue
+                face = cur.get("facing")
+                if face not in (1, -1):
+                    ox = frames[i].p[1 - side].get("posX")
+                    if ox is None:
+                        continue
+                    face = 1 if ox >= cur["posX"] else -1
+                x0, t0 = cur["posX"], frames[i].stage_timer
+                aid0 = cur["action_id"]
+                # 技を出した時点で既に飛んでいる飛び道具は、この技のものではないので使わない
+                shot_ok = prev.get("shot_x") is None and cur.get("shot_x") is None
+                shot_used = False
+
+                def front(p, col):
+                    """その列の攻撃判定の先端（打撃なら自分の飛び道具も含め、一番前のもの）。"""
+                    nonlocal shot_used
+                    v = p.get(col)
+                    if col == "atk_x" and shot_ok and p.get("shot_x") is not None:
+                        sv = p["shot_x"]
+                        if v is None or face * (sv - v) > 0:
+                            shot_used = True
+                            return sv
+                    return v
+
+                found = None
+                for k in range(i, min(n, i + LEARN_MAX_FRAMES)):
+                    pk = frames[k].p[side]
+                    if not busy(pk) or (pk.get("hitstun") or 0) > 0:
+                        break
+                    for kind, col in (("strike", "atk_x"), ("throw", "thr_x")):
+                        if front(pk, col) is not None:
+                            found = (k, kind, col)
+                            break
+                    if found:
+                        break
+                if not found:
+                    continue
+                k, kind, col = found
+                reach = None
+                prof = []
+                for m in range(k, min(n, k + 30)):
+                    v = front(frames[m].p[side], col)
+                    if v is None:
+                        break
+                    r = face * (v - x0)
+                    reach = r if reach is None else max(reach, r)
+                    if len(prof) < LEARN_PROFILE_FRAMES:
+                        prof.append(round(r, 3))
+                # 発生は技自身のフレーム数で数える（SA の暗転中は stage_timer だけ進むため）
+                pk = frames[k].p[side]
+                if pk.get("action_id") == aid0 and pk.get("action_frame") is not None:
+                    startup = int(pk["action_frame"]) + 1
+                else:
+                    startup = frames[k].stage_timer - t0 + 1
+                if rep.act_st_names.get(int(cur["act_st"]), "") == "SUPER":
+                    # SA の暗転中は技のフレームも進むので、相手が完全に止まっていたフレーム数を引く
+                    startup -= _freeze_frames(frames, i, k, 1 - side)
+                cap = LEARN_MAX_SHOT_REACH if shot_used else LEARN_MAX_REACH[kind]
+                if reach is None or startup < 1 or startup > 90 or not -1.0 < reach <= cap:
+                    continue
+                res, cost = None, 0
+                win = [f.p[side] for f in frames[i:min(n, i + 6)]]
+                d0, s0 = prev.get("drive"), prev.get("super")
+                if d0 is not None:
+                    drop = d0 - min((p.get("drive") if p.get("drive") is not None else d0) for p in win)
+                    if drop >= 5000:
+                        res, cost = "drive", int(round(drop / 10000.0)) * 10000
+                if s0 is not None:
+                    drop = s0 - min((p.get("super") if p.get("super") is not None else s0) for p in win)
+                    if drop >= 5000:
+                        res, cost = "super", int(round(drop / 10000.0)) * 10000
+                out.append((str(cid), str(int(cur["action_id"])), kind, int(startup), round(float(reach), 3), res, cost,
+                            tuple(prof)))
+    return out
+
+
+def _mode(counts: dict):
+    return max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0] if counts else None
+
+
+def valid_name_table(names) -> bool:
+    """技名の表が正しく読めているか。同じ名前ばかり（例: 全部 "BAS_STD_Loop"）なら読み取り失敗とみなす。"""
+    if not isinstance(names, dict) or not names:
+        return False
+    counts: dict = {}
+    for v in names.values():
+        counts[v] = counts.get(v, 0) + 1
+    return len(names) < 10 or max(counts.values()) * 4 <= len(names)
+
+
+class LearnedDB:
+    """実測した技のデータベース。path を渡すとファイルに保存して、試合をまたいで蓄積する。"""
+
+    def __init__(self, path: str | None = None):
+        self.path = path
+        self.files: list = []
+        self.chars: dict = {}
+        self.names: dict = {}   # キャラID → {技ID: ゲーム内部の技名}（記録スクリプトが保存したもの）
+        if path and os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                if raw.get("version") == LEARNED_DB_VERSION:
+                    self.files = list(raw.get("files", []))
+                    self.chars = raw.get("chars", {})
+                    # 読み取りに失敗した表（全部 BAS_STD_Loop など）は捨てる
+                    self.names = {c: t for c, t in (raw.get("names") or {}).items() if valid_name_table(t)}
+            except (OSError, ValueError):
+                pass
+
+    def add_replay(self, rep: Replay) -> int:
+        key = os.path.basename(rep.path)
+        self.add_names(rep)
+        if key in self.files:
+            return 0
+        samples = _learn_samples(rep)
+        for cid, aid, kind, startup, reach, res, cost, prof in samples:
+            mv = self.chars.setdefault(cid, {}).setdefault(aid, {"n": 0, "kind": {}, "startup": {}, "res": {}, "reach": [], "prof": []})
+            mv["n"] += 1
+            mv["kind"][kind] = mv["kind"].get(kind, 0) + 1
+            mv["startup"][str(startup)] = mv["startup"].get(str(startup), 0) + 1
+            rk = f"{res}:{cost}" if res else "none"
+            mv["res"][rk] = mv["res"].get(rk, 0) + 1
+            mv["reach"] = (mv["reach"] + [reach])[-40:]
+            mv["prof"] = (mv.get("prof", []) + [list(prof)])[-40:]
+        self.files.append(key)
+        return len(samples)
+
+    def add_names(self, rep: Replay) -> None:
+        for side, tag in ((0, "p1"), (1, "p2")):
+            names = (rep.info.get("move_names") or {}).get(tag)
+            cid = rep.char_id(side)
+            if isinstance(names, dict) and valid_name_table(names) and cid is not None:
+                self.names.setdefault(str(cid), {}).update({str(int(k)): str(v) for k, v in names.items()})
+
+    def startups(self, char_id) -> dict:
+        """技ID(int) → 実測した発生F（毎回同じ発生のものだけ）。"""
+        out = {}
+        for aid, mv in (self.chars.get(str(char_id)) or {}).items():
+            counts = mv.get("startup") or {}
+            if counts and max(counts.values()) * 2 >= sum(counts.values()):
+                out[int(aid)] = int(_mode(counts))
+        return out
+
+    def namer(self, char_id, framedata: dict | None) -> "MoveNamer":
+        internal = {int(k): v for k, v in (self.names.get(str(char_id)) or {}).items()}
+        return MoveNamer(internal, (framedata or {}).get(str(char_id)), self.startups(char_id))
+
+    def moves(self, char_id) -> dict:
+        """技ID → {kind, startup, reach, profile, resource, cost, n}"""
+        out = {}
+        for aid, mv in (self.chars.get(str(char_id)) or {}).items():
+            if not mv.get("reach"):
+                continue
+            reaches = sorted(mv["reach"])
+            profs = [p for p in mv.get("prof", []) if p]
+            profile = []
+            for j in range(LEARN_PROFILE_FRAMES):  # フレームごとの中央値（半分以上の記録にあるフレームまで）
+                vals = sorted(p[j] for p in profs if len(p) > j)
+                if not vals or len(vals) * 2 < len(profs):
+                    break
+                profile.append(vals[len(vals) // 2])
+            res = _mode(mv["res"]) or "none"
+            r, _, c = res.partition(":")
+            out[aid] = {
+                "kind": _mode(mv["kind"]) or "strike",
+                "startup": int(_mode(mv["startup"])),
+                "reach": reaches[len(reaches) // 2],
+                "profile": tuple(profile),
+                "resource": None if r == "none" else r,
+                "cost": int(c or 0),
+                "n": mv["n"],
+            }
+        return out
+
+    def save(self):
+        if not self.path:
+            return
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": LEARNED_DB_VERSION, "files": self.files[-2000:], "chars": self.chars, "names": self.names}, f, ensure_ascii=False)
+        os.replace(tmp, self.path)
+
+
+STRENGTH_JA = {"L": "弱", "M": "中", "H": "強"}
+_STRENGTH_PREFIX = re.compile(r"^(弱|中|強|OD)\s*")
+
+
+def _nospace(s: str) -> str:
+    return re.sub(r"\s+", "", s or "")
+
+
+_ATK_RE = re.compile(r"^ATK_(J)?(79|\d)?([LMH])([PK])(?=_|$)")
+_JUMP_DIRS = {"7", "8", "9", "79"}
+_CMD_FAM_RE = re.compile(r"^(\d+)([LMH]?[PK]|PP|KK)$")  # SPA_236K → 236 + K（コマンドの形の内部名）
+
+# 技以外の動作（歩き・ガード・被弾など）の内部名 → 表示名。前から順に最初に当てはまったもの
+_STATE_RULES = [
+    (r"^BAS_FORWARD", "前歩き"), (r"^BAS_BACKWARD", "後ろ歩き"),
+    (r"^BAS_DASH_F", "前ステップ"), (r"^BAS_DASH_B", "バックステップ"),
+    (r"^BAS_JUMP_N", "垂直ジャンプ"), (r"^BAS_JUMP_F", "前ジャンプ"), (r"^BAS_JUMP_B", "後ろジャンプ"),
+    (r"^BAS_TRN", "振り向き"), (r"^BAS_DN", "ダウン"), (r"^BAS_TECH", "受け身"),
+    (r"^BAS_(STD_)?CRH(?!_STD)", "しゃがみ"), (r"^BAS_(CRH_)?STD", "立ち"),
+    (r"^(GRD|DRD)_", "ガード"), (r"^DPA_", "ドライブパリィ"), (r"^DMG_", "被弾"), (r"^DEM_", "演出"),
+]
+STATE_EN = {
+    "前歩き": "Walk Forward", "後ろ歩き": "Walk Back", "前ステップ": "Forward Dash", "バックステップ": "Back Dash",
+    "垂直ジャンプ": "Neutral Jump", "前ジャンプ": "Forward Jump", "後ろジャンプ": "Back Jump",
+    "振り向き": "Turn Around", "ダウン": "Knockdown", "受け身": "Recovery Roll", "しゃがみ": "Crouch", "立ち": "Stand",
+    "ガード": "Block", "ドライブパリィ": "Drive Parry", "被弾": "Hit", "演出": "Cinematic",
+    "ドライブインパクト": "Drive Impact", "ドライブリバーサル": "Drive Reversal", "ドライブラッシュ": "Drive Rush",
+}
+
+
+def state_label(name: str) -> str | None:
+    """技ではない動作の内部名（BAS_FORWARD_START, 5000_GRD_STD_START …）を読める名前に。分からなければ None。"""
+    up = re.sub(r"^\d+_", "", (name or "").upper())
+    for pat, ja in _STATE_RULES:
+        if re.match(pat, up):
+            return ja
+    return None
+
+
+def _cmd_parts(cmd: str):
+    """公式のコマンド「236+LP>6+P」の最初の入力を（方向, ボタン）に。溜めの [4] は 4 として扱う。"""
+    seg = (cmd or "").split(">")[0].split("/")[0]
+    if "+" not in seg:
+        return None, seg
+    d, b = seg.split("+", 1)
+    return d.replace("[", "").replace("]", ""), b
+_BUTTON_TOKENS = {"LP", "MP", "HP", "LK", "MK", "HK"}
+_VARIANT_WORDS = {"DELAY", "WALK", "DRINK", "MISS", "LOOP", "HOLD"}
+_STAGE_RE = re.compile(r"^(.*?)\s*（(\d)段目）$")
+
+
+def _atk_parts(up: str):
+    """ATK_5LP_DRK_TC1 → (("", "5", "L", "P"), 1, ["DRK", "TC1"])。2つ目の値は「何発目の派生か」（0 = 元の技）。
+    ターゲットコンボ（_TC1, _TC_TC）、ボタンの追加（_MK_HK）、2段目（_2ND）を数え、_DRK・_P・_G などの変化形は数えない。"""
+    m = _ATK_RE.match(up)
+    if not m:
+        return None, 0, []
+    toks = [t for t in up[m.end():].split("_") if t]
+    n = 0
+    for t in toks:
+        tc = re.fullmatch(r"TC(\d)", t)
+        if tc:
+            n = max(n, int(tc.group(1)))
+        elif t == "TC" or t in _BUTTON_TOKENS:
+            n += 1
+        elif t == "2ND":
+            n = max(n, 1)
+    return m.groups(), n, toks
+
+
+class MoveNamer:
+    """ゲーム内部の技名（ATK_5LP, SPA_SYORYU_START …）を公式の技名に直す。
+    通常技・投げ・SA は名前の規則で、必殺技は「強さ（L/M/H/EX か技IDの並び）＋実測した発生F」で公式データと照合する。"""
+
+    def __init__(self, internal: dict, fd_char: dict | None, startups: dict):
+        self.internal = internal
+        self.moves = (fd_char or {}).get("moves", [])
+        self.startups = startups
+        self._cache: dict = {}
+        self._special = self._resolve_specials()
+        self._supers = self._resolve_supers()
+        self._chains = self._resolve_chains()
+
+    def _official_startup(self, name):
+        return next((m.get("startup") for m in self.moves if m["name"] == name), None)
+
+    def _resolve_chains(self) -> dict:
+        """ターゲットコンボや2段目の技（ATK_5LP_DRK_TC1 など）を、公式の「〇〇（2段目）」の技の組に対応させる。
+        元の技（ATK_5LP）ごとに何段まであるかを数え、段数・1段目の発生F・実測した発生F が合う組を選ぶ。
+        確かに決まったものから順に組を割り当てる（同じ組を2つの連携に使わない）。"""
+        chains: dict = {}
+        for aid, name in self.internal.items():
+            parts, n, _ = _atk_parts(name.upper())
+            if parts:
+                c = chains.setdefault(parts, {"len": 1, "follow": {}})
+                c["len"] = max(c["len"], n + 1)
+                if n:
+                    c["follow"].setdefault(n, []).append(aid)
+        fams: dict = {}
+        for m in self.moves:
+            sm = _STAGE_RE.match(m["name"])
+            if sm and m["cat"] in ("N", "U"):
+                fams.setdefault(_nospace(sm.group(1)), {})[int(sm.group(2))] = m
+        scored = []
+        for parts, c in chains.items():
+            if not c["follow"]:
+                continue
+            base_st = self._base_startup(parts)
+            for fam, stages in fams.items():
+                if not all(k + 1 in stages for k in c["follow"]):
+                    continue
+                first = stages.get(1, {}).get("startup")
+                if first is not None and base_st is not None and abs(first - base_st) > 1:
+                    continue  # 1段目の発生Fが元の技と合わない
+                score = 3 if max(stages) == c["len"] else 0
+                score += 1 if first is not None and first == base_st else 0
+                for k, ids in c["follow"].items():
+                    st = stages[k + 1].get("startup")
+                    if st is not None and any(self.startups.get(a) == st for a in ids):
+                        score += 2
+                if score >= 3:
+                    scored.append((score, parts, fam))
+        out: dict = {}
+        used_parts, used_fams = set(), set()
+        scored.sort(key=lambda x: -x[0])
+        for score, parts, fam in scored:
+            if parts in used_parts or fam in used_fams:
+                continue
+            # 同じ点数で別の候補がまだ残っているなら決めない
+            rivals = [x for x in scored if x[0] == score and (x[1] == parts) != (x[2] == fam)
+                      and x[1] not in used_parts and x[2] not in used_fams]
+            if rivals:
+                continue
+            used_parts.add(parts)
+            used_fams.add(fam)
+            out[parts] = fam
+        return {"map": out, "fams": fams}
+
+    def _base_startup(self, parts):
+        """連携の元の技（立ち弱P など）の公式の発生F。"""
+        j, d, st, btn = parts
+        if j:
+            return None
+        if d in (None, "5", "2"):
+            off = self._official_by_prefix(("N",), ("しゃがみ" if d == "2" else "立ち") + STRENGTH_JA[st] + btn)
+            return self._official_startup(off) if off else None
+        base = f"ATK_{d}{st}{btn}"
+        aid = next((a for a, nm in self.internal.items() if nm.upper() == base), None)
+        if aid is None:
+            return None
+        off = self._resolve_normal(aid, parts)[0]
+        return self._official_startup(off) if off else None
+
+    def _by_command(self, aid: int, cmd: str, cats=("U",)):
+        """公式のコマンドが cmd と同じ技（例: "4+HK" → アウトローキック）。(公式名, 表示名) か None。
+        1つに絞れないときは実測の発生F、次に「〇段目」でない技で絞る。実測の発生Fが公式と2F以上違えば表示名だけ使う。"""
+        cands = [m for m in self.moves if m["cat"] in cats and _nospace(m.get("cmd")) == cmd]
+        st = self.startups.get(aid)
+        if len(cands) > 1 and st is not None:
+            cands = [m for m in cands if m.get("startup") == st] or cands
+        if len(cands) > 1:
+            cands = [m for m in cands if not _STAGE_RE.match(m["name"])] or cands
+        if len(cands) != 1:
+            return None
+        m = cands[0]
+        ok = st is None or m.get("startup") is None or abs(m["startup"] - st) <= 1
+        return (m["name"] if ok else None), m["name"]
+
+    def _jump_label(self, d, st: str, btn: str) -> str:
+        """ジャンプ攻撃の名前。垂直ジャンプと斜めジャンプで別の技がある（ATK_8HK と ATK_79HK）ボタンだけ区別する。"""
+        if d in ("7", "9", "79"):
+            return "斜めジャンプ"
+        if d == "8" and any(re.match(rf"^ATK_(7|9|79){st}{btn}(_|$)", n.upper()) for n in self.internal.values()):
+            return "垂直ジャンプ"
+        return "ジャンプ"
+
+    def _resolve_normal(self, aid: int, parts):
+        """派生ではない通常技・特殊技（ATK_5LP, ATK_6HP）とジャンプ攻撃（ATK_8HK, ATK_79HK）。"""
+        j, d, st, btn = parts
+        key = STRENGTH_JA[st] + btn
+        if d in (None, "5", "2") and not j:
+            pre = ("しゃがみ" if d == "2" else "立ち") + key
+            off = self._official_by_prefix(("N",), pre)
+            return off, off or pre
+        if d and not j:
+            hit = self._by_command(aid, f"{d}+{st}{btn}")
+            if hit:
+                return hit
+        if j or d in _JUMP_DIRS:
+            return None, self._jump_label(None if j else d, st, btn) + key  # 公式データにジャンプ攻撃は無い
+        cands = [x["name"] for x in self.moves if x["cat"] == "U" and x.get("startup") == self.startups.get(aid)]
+        off = cands[0] if len(cands) == 1 and self.startups.get(aid) is not None else None
+        return off, off or f"{d}{key}"
+
+    def _resolve_supers(self) -> dict:
+        """SA の内部名 → "SA1"〜"SA3" / "CA"。番号が名前に無い（SAA_RYUBI など）ときは技IDの並び順で決める。"""
+        groups: dict = {}
+        for aid, name in self.internal.items():
+            toks = name.upper().split("_")
+            sm = re.fullmatch(r"(SAA|SAD|SA)(\d?)", toks[0])  # SAA_RYUBI / SAA1_BREAKIN / SAD3_xxx / SA3_HIT
+            if toks[0] in ("CAA", "CAD", "CA") or (sm and "CA" in toks[1:]):
+                groups.setdefault("CA", []).append(aid)
+            elif sm and sm.group(2):
+                groups.setdefault(sm.group(2), []).append(aid)
+            elif sm and sm.group(1) != "SA" and len(toks) > 1:
+                groups.setdefault(toks[1], []).append(aid)
+        # SAA_GETUGASAIHOU_START は SAA3_GETUGASAIHOU と同じ技 → 番号の付いた方にまとめる
+        word_num = {}
+        for aid, name in self.internal.items():
+            toks = name.upper().split("_")
+            sm = re.fullmatch(r"(SAA|SAD)(\d)", toks[0])
+            if sm and len(toks) > 1 and sm.group(2) in groups:
+                word_num.setdefault(toks[1], sm.group(2))
+        for word, num in word_num.items():
+            if word in groups and word != num:
+                groups[num].extend(groups.pop(word))
+        named = {g: f"SA{g}" for g in groups if g in ("1", "2", "3")}
+        free = [n for n in ("SA1", "SA2", "SA3") if n not in named.values()]
+        rest = sorted((g for g in groups if g not in named and g != "CA"), key=lambda g: min(groups[g]))
+        if len(rest) <= len(free):
+            # 番号付きの SA の間に入る位置で決める（例: SAA_RYUBI(1200) < SAA_2(1210) < SAA_SHINRYUREPPA(1215) → 1,2,3）
+            order = sorted(list(named) + rest, key=lambda g: min(groups[g]))
+            if len(order) == 3:
+                named.update({g: f"SA{i + 1}" for i, g in enumerate(order) if g not in named})
+            else:
+                named.update(dict(zip(rest, free)))
+        out = {}
+        for g, ids in groups.items():
+            pre = "CA" if g == "CA" else named.get(g)
+            for aid in ids:
+                if pre:
+                    out[aid] = pre
+        return out
+
+    def _official_by_prefix(self, cats, prefix: str):
+        for m in self.moves:
+            if m["cat"] in cats and _nospace(m["name"]).startswith(_nospace(prefix)):
+                return m["name"]
+        return None
+
+    @staticmethod
+    def _special_family(up: str):
+        """必殺技の内部名 → (系統, 強さを表す部分)。SPA_SYORYU_START → ("SYORYU", [START])、
+        SPA_236K_L → ("236K", [L])、ジェイミーのような番号付き SPA2_P_K / SPA_4_L_Start → ("#2", [P, K]) / ("#4", [L, START])。"""
+        m = re.match(r"^SPA(\d*)(?:_(.*))?$", up)
+        if not m:
+            return None, []
+        toks = [t for t in (m.group(2) or "").split("_") if t]
+        if m.group(1):
+            return "#" + m.group(1), toks
+        if toks and toks[0].isdigit():
+            return "#" + toks[0], toks[1:]
+        if toks:
+            return toks[0], toks[1:]
+        return None, []
+
+    def _resolve_specials(self) -> dict:
+        fams: dict = {}
+        same: dict = {}
+        for aid, name in self.internal.items():
+            up = name.upper()
+            fam, toks = self._special_family(up)
+            if not fam:
+                continue
+            strength = "OD" if ("EX" in toks or "OD" in toks) else next((STRENGTH_JA[t] for t in toks if t in STRENGTH_JA), None)
+            fams.setdefault(fam, []).append([aid, strength])
+            same.setdefault(up, (fam, toks, []))[2].append(aid)
+        # 強さの付かない同名の技が3〜4個並んでいたら、技IDの順に 弱・中・強(・OD)
+        for up, (fam, toks, ids) in same.items():
+            if 3 <= len(ids) <= 4 and not any(t in STRENGTH_JA or t in ("EX", "OD") for t in toks):
+                order = dict(zip(sorted(ids), ["弱", "中", "強", "OD"]))
+                for mem in fams[fam]:
+                    if mem[0] in order and mem[1] is None:
+                        mem[1] = order[mem[0]]
+        # 公式の必殺技を「基本の名前」ごとに: 昇龍拳 → {弱: 5, 中: 6, 強: 7, OD: 6}
+        bases: dict = {}
+        base_cmds: dict = {}  # 基本の名前 → コマンドの（方向, ボタンの種類 P/K）の集まり
+        for m in self.moves:
+            if m["cat"] == "S" and m.get("startup") is not None:
+                pm = _STRENGTH_PREFIX.match(m["name"])
+                base = _STRENGTH_PREFIX.sub("", m["name"])
+                bases.setdefault(base, {})[pm.group(1) if pm else None] = (m["startup"], m["name"])
+                d, b = _cmd_parts(_nospace(m.get("cmd")))
+                if d and b:
+                    base_cmds.setdefault(base, set()).add((d, b[-1]))
+        out = {}
+        used = set()
+        scored = []
+        for fam, members in fams.items():
+            # 内部名がコマンドの形（SPA_236K）なら、公式のコマンドが同じ必殺技だけを候補にする
+            cm = _CMD_FAM_RE.match(fam)
+            by_cmd = {b for b, cs in base_cmds.items() if cm and (cm.group(1), cm.group(2)[-1]) in cs}
+            for base, variants in bases.items():
+                if by_cmd and base not in by_cmd:
+                    continue
+                # コマンドが一致したら発生Fが測れていなくても決める。（ホールド）などの付かない基本の技を少し優先
+                score = (5 + (0 if "（" in base else 0.5)) if by_cmd else 0
+                for aid, strength in members:
+                    st = self.startups.get(aid)
+                    if st is None:
+                        continue
+                    if strength is not None:
+                        v = variants.get(strength)
+                        score += 2 if v and v[0] == st else (-1 if v else 0)
+                    elif any(v[0] == st for v in variants.values()):
+                        score += 1
+                if score > 0:
+                    scored.append((score, fam, base))
+        chosen = {}
+        for score, fam, base in sorted(scored, reverse=True):
+            if fam not in chosen and base not in used:
+                chosen[fam] = base
+                used.add(base)
+        for fam, members in fams.items():
+            base = chosen.get(fam)
+            for aid, strength in members:
+                if base and strength is None and self.startups.get(aid) is not None:
+                    # 強さが名前から分からない技は、実測の発生Fが1つの強さにだけ一致すればそれとみなす
+                    hit = [k for k, v in bases[base].items() if v[0] == self.startups[aid]]
+                    if len(hit) == 1:
+                        strength = hit[0]
+                if base:
+                    v = bases[base].get(strength) or (bases[base].get(None) if len(bases[base]) == 1 else None)
+                    out[aid] = (v[1] if v else None, v[1] if v else (f"{base}（{strength}）" if strength else base))
+                else:
+                    if fam.startswith("#"):
+                        shown = "必殺技" + fam  # 必殺技#2（ゲーム内部の番号）
+                    elif _CMD_FAM_RE.match(fam):
+                        shown = fam  # 8PP
+                    else:
+                        shown = fam.capitalize()
+                    out[aid] = (None, shown + (f"（{strength}）" if strength else ""))
+        return out
+
+    def _resolve(self, aid: int):
+        name = self.internal.get(aid)
+        if not name or name.startswith("_"):
+            return None, None
+        up = name.upper()
+        drive = self._resolve_drive(up)
+        if drive:
+            return drive
+        parts, n, toks = _atk_parts(up)
+        if parts:
+            btns = [t for t in toks if t in _BUTTON_TOKENS]
+            if n and len(btns) == n and not parts[0]:
+                # ATK_6MK_MK → 公式コマンド「6+MK>MK」の技（円月脚（2段目））
+                j, d, st, btn = parts
+                head = f"{st}{btn}" if d in (None, "5") else f"{d}+{st}{btn}"
+                hit = self._by_command(aid, ">".join([head] + btns), ("U", "N"))
+                if hit:
+                    return hit
+            if n:
+                fam = self._chains["map"].get(parts)
+                if fam:
+                    off = self._chains["fams"][fam][n + 1]["name"]
+                    return off, off
+                base = re.sub(r"\s*（[^）]*）$", "", self._resolve_normal(aid, parts)[1])  # 「立ち中P （顎撥）」→「立ち中P」
+                return None, f"{base}（{n + 1}段目）"
+            if parts[1] is None and any(re.fullmatch(r"[A-Z]{4,}", t) and t not in _VARIANT_WORDS for t in toks):
+                # ATK_HK_SHIDEN など、名前の付いた特殊技。実測した発生Fで公式の特殊技と照合する
+                st = self.startups.get(aid)
+                cands = [x["name"] for x in self.moves if x["cat"] == "U" and st is not None and x.get("startup") == st]
+                if len(cands) == 1:
+                    return cands[0], cands[0]
+                word = next(t for t in toks if re.fullmatch(r"[A-Z]{4,}", t) and t not in _VARIANT_WORDS)
+                return None, f"{STRENGTH_JA[parts[2]]}{parts[3]}（{word.capitalize()}）"  # 強K（Shiden）
+            return self._resolve_normal(aid, parts)
+        if up.startswith("NG"):
+            back = "_4" in up
+            throws = [x["name"] for x in self.moves if x["cat"] == "T"]
+            off = throws[1 if back and len(throws) > 1 else 0] if throws else None
+            return off, off or ("後ろ投げ" if back else "前投げ")
+        if aid in self._supers:
+            pre = self._supers[aid]
+            off = self._official_by_prefix(("A",), pre)
+            return off, off or pre
+        if aid in self._special:
+            return self._special[aid]
+        m = re.match(r"^ATK_(\d{2,})([LMH]?[PK]{1,2})(?=_|$)", up)
+        if m:
+            # ATK_22P（ジェイミーの飲み）など、方向が2桁以上の技。公式のコマンドが同じ技があればその名前
+            hit = self._by_command(aid, f"{m.group(1)}+{m.group(2)}", ("U", "S"))
+            return hit or (None, m.group(1) + m.group(2))
+        return None, state_label(name) or name
+
+    def _resolve_drive(self, up: str):
+        """ドライブの技（ATK_CTA = ドライブインパクト、ATK_CTA_4 = ドライブリバーサル、*_CTA_DASH = ドライブラッシュ）。
+        公式のフレームデータに無いので名前だけ付ける。ATK_CTA_4_DDT のように公式の技名（DDT）が付いていればそれにする。"""
+        if re.search(r"_CTA_(DASH|RUSH)$", up):
+            return None, "ドライブラッシュ"
+        m = re.match(r"^ATK_CTA(_4)?(?:_(.+))?$", up)
+        if not m:
+            return None
+        for t in (m.group(2) or "").split("_"):
+            named = next((x["name"] for x in self.moves if t and _nospace(x["name"]).upper() == t), None)
+            if named:
+                return named, named
+        return None, "ドライブリバーサル" if m.group(1) else "ドライブインパクト"
+
+    def official(self, aid) -> str | None:
+        """公式フレームデータの技名（対応が取れたときだけ）。"""
+        aid = int(aid)
+        if aid not in self._cache:
+            self._cache[aid] = self._resolve(aid)
+        return self._cache[aid][0]
+
+    def label(self, aid) -> str | None:
+        """表示用の名前（公式名か、読みやすくした内部名）。"""
+        aid = int(aid)
+        if aid not in self._cache:
+            self._cache[aid] = self._resolve(aid)
+        return self._cache[aid][1]
+
+
+def _learned_resource(mv: dict) -> str | None:
+    if mv["resource"] == "drive":
+        return "OD" if mv["cost"] >= 15000 else "DI"
+    if mv["resource"] == "super":
+        return {10000: "SA1", 20000: "SA2"}.get(mv["cost"], "SA3")
+    return None
+
+
+def learned_options(db: LearnedDB, char_id, cfg: dict, framedata: dict | None, move_names: dict,
+                    namer: "MoveNamer | None" = None) -> list:
+    """実測した技を反撃候補にする。名前は公式データの「同じ発生・同じゲージ消費」の技から付ける。"""
+    if db is None or char_id is None:
+        return []
+    fd = (framedata or {}).get(str(char_id)) or {}
+    include_od = cfg.get("include_od", True)
+    include_super = cfg.get("include_super", False)
+    out = []
+    raw = (db.chars.get(str(char_id)) or {})
+    for aid, mv in db.moves(char_id).items():
+        counts = (raw.get(aid) or {}).get("startup") or {}
+        if mv["n"] >= 3 and max(counts.values(), default=0) * 2 < mv["n"]:
+            continue  # 発生が毎回ばらばら＝技の途中から測っている等、信用できない（ドライブラッシュなど）
+        res = _learned_resource(mv)
+        if res in ("OD", "DI") and not include_od:
+            continue
+        if res and res.startswith("SA") and not include_super:
+            continue
+        cands = []
+        for m in fd.get("moves", []):
+            if m.get("startup") != mv["startup"]:
+                continue
+            if (m["cat"] == "T") != (mv["kind"] == "throw"):
+                continue
+            if not m.get("punish"):
+                continue
+            off_res = m.get("resource")
+            if (off_res == "OD") != (res == "OD") or ((off_res or "").startswith(("SA", "CA")) != (res or "").startswith("SA")):
+                continue
+            cands.append(m)
+        exact = namer.official(aid) if namer else None
+        if exact:
+            cands = [m for m in fd.get("moves", []) if m["name"] == exact] or cands
+        names = (exact,) if exact else tuple(m["name"] for m in cands)
+        cat = cands[0]["cat"] if len({m["cat"] for m in cands}) == 1 and cands else ""
+        if exact:
+            label = exact
+        elif namer and namer.label(aid):
+            label = namer.label(aid)
+        elif move_names.get(int(aid)):
+            label = move_names[int(aid)]
+        elif len(names) == 1:
+            label = names[0]
+        elif names:
+            label = "／".join(names[:3]) + ("…" if len(names) > 3 else "") + " のどれか"
+        else:
+            label = f"技#{aid}"
+        out.append(PunishOption(label, mv["startup"], mv["reach"], res, cat, mv["kind"], True, names, mv["n"],
+                                mv.get("profile") or ()))
+    return out
+
+
+def _judge_by_hitbox(ev: "BlockEvent", learned: list, official: list) -> None:
+    """実測した発生・リーチと、相手のやられ判定の位置で判定する。"""
+    adv = ev.advantage
+
+    def gap(o, k=0):
+        """硬直が明けてすぐ技を出したとき、発生 k F後の相手のやられ判定までの距離。"""
+        lst = ev.tgaps if o.kind == "throw" else ev.gaps
+        if not lst:
+            return None
+        return lst[min(o.startup - 1 + k, len(lst) - 1)]
+
+    def reaches(o):
+        # 相手が動けるようになる前（発生 + k <= 有利F）に当たるフレームだけ見る。
+        # 前進しながら判定が伸びる技（昇龍拳など）は、間に合うフレームでの先端の位置で比べる
+        prof = o.reach_profile or (o.max_distance,)
+        for k, r in enumerate(prof):
+            if o.startup + k > adv:
+                break
+            g = gap(o, k)
+            if g is not None and r >= g:
+                return True
+        return False
+
+    fast = [o for o in learned if adv is not None and o.startup <= adv]
+    reach_ok = [o for o in fast if reaches(o)]
+    usable = [o for o in reach_ok if _resource_ok(o, ev)]
+    ev.option_count = len(usable)
+    if usable:
+        prio = {"N": 0, "T": 1, "U": 2, "S": 3, "A": 4, "": 2}
+        plain = [o for o in usable if o.resource is None] or usable
+        top = min(prio.get(o.category, 2) for o in plain)
+        best = max((o for o in plain if prio.get(o.category, 2) == top), key=lambda o: (o.startup, o.max_distance))
+        fastest = min(usable, key=lambda o: (o.startup, -o.max_distance))
+        ev.best_option = opt_label(best)
+        ev.fastest_option = opt_label(fastest)
+    if ev.outcome == "punished":
+        return
+    if usable:
+        ev.outcome = "missed"
+        g = gap(min(usable, key=lambda o: o.startup))
+        ev.note = L(f"当たり判定で確認済み（相手のやられ判定まで {g:.2f}）", f"Confirmed by hitboxes (hurtbox at {g:.2f})") if g is not None else ""
+        return
+    # 実測していない技なら届いたかもしれない → 見逃し扱いにせず「要確認」
+    covered = {n for o in learned for n in o.official_names}
+    unknown = [o for o in official if adv is not None and o.startup <= adv and _resource_ok(o, ev) and o.name not in covered]
+    if unknown:
+        ev.outcome = "unverified"
+        names = L("、", ", ").join(opt_label(o) for o in sorted(unknown, key=lambda o: o.startup)[:3])
+        ev.note = L(f"まだ実測していない技なら届く可能性: {names}", f"An unmeasured move might reach: {names}")
+        return
+    ev.outcome = "not_punishable"
+    if reach_ok:
+        ev.note = L("ゲージが足りれば反撃可能", "Punishable with enough meter")
+    elif fast:
+        g = gap(max(fast, key=lambda o: o.max_distance))
+        ev.note = L(f"間に合う技はあるが届かない（当たり判定で確認・相手まで {g:.2f}）", f"Fast enough moves don't reach (hitboxes, opponent at {g:.2f})") \
+            if g is not None else L("間に合う技はあるが届かない", "Fast enough moves don't reach")
+
+
+def options_for(cfg: dict, char_name: str | None, char_id, framedata: dict | None = None) -> list:
+    """自分のキャラの反撃手段。
+    1. punish_config.json の characters に手書きの指定があればそれ
+    2. なければ公式フレームデータ（framedata.json）から自動生成
+    3. どちらも無ければ characters.default"""
+    chars = cfg.get("characters", {})
+    fd = (framedata or {}).get(str(char_id)) if char_id is not None else None
+    keys = [char_name, str(char_id) if char_id is not None else None]
+    if fd:
+        keys += [fd.get("en"), fd.get("name")]
+    for key in keys:
+        if key and key in chars and key != "default":
+            return [PunishOption(o["name"], int(o["startup"]), float(o.get("max_distance", 99)),
+                                 o.get("resource"), o.get("cat", "")) for o in chars[key]]
+    if fd:
+        include_od = cfg.get("include_od", True)
+        include_super = cfg.get("include_super", False)
+        overrides = {}
+        for key in (fd.get("en"), fd.get("name"), str(char_id)):
+            overrides.update((cfg.get("reach_overrides") or {}).get(key, {}))
+        cat_reach = cfg.get("default_reach") or {}
+        out = []
+        for m in fd.get("moves", []):
+            if not m.get("punish"):
+                continue
+            res = m.get("resource")
+            if res == "OD" and not include_od:
+                continue
+            if res and res != "OD" and not include_super:
+                continue
+            reach = overrides.get(m["name"])
+            if reach is None:  # 英語の技名でも指定できる
+                reach = overrides.get(m.get("name_en") or "")
+            if reach is None:
+                reach = cat_reach.get(m["cat"], m.get("reach", 2.0))
+            out.append(PunishOption(m["name"], int(m["startup"]), float(reach), res, m["cat"]))
+        return out
+    return [PunishOption(o["name"], int(o["startup"]), float(o.get("max_distance", 99))) for o in chars.get("default", [])]
+
+
+def _resource_ok(o: PunishOption, ev: "BlockEvent") -> bool:
+    if o.resource is None:
+        return True
+    if o.resource == "OD":
+        return not ev.defender_burnout and (ev.defender_drive or 0) >= OD_COST
+    if ev.defender_super is None:
+        return False  # SAゲージが記録されていない古いデータでは使えない扱い
+    if ev.defender_super < SUPER_COST.get(o.resource, 10000):
+        return False
+    if o.resource == "CA":
+        return ev.defender_hp is not None and ev.defender_hp <= CA_HP_LIMIT
+    return True
+
+
+def judge(ev: BlockEvent, options: list) -> None:
+    """有利フレーム・距離・ゲージから、確反を入れられたか判定して outcome を決める。"""
+    if ev.outcome not in ("pending", "punished"):
+        return
+    learned = [o for o in options if o.learned]
+    if learned and any(g is not None for g in ev.gaps):
+        _judge_by_hitbox(ev, learned, [o for o in options if not o.learned])
+        return
+    options = [o for o in options if not o.learned]
+    fast_enough = [o for o in options if ev.advantage is not None and o.startup <= ev.advantage]
+
+    def dist_at_hit(o):
+        # 発生フレーム目（＝攻撃判定が出る瞬間）の距離。押し戻しで離れていく分を反映する
+        if ev.distances:
+            return ev.distances[min(o.startup - 1, len(ev.distances) - 1)]
+        return ev.distance
+
+    in_range = [o for o in fast_enough if dist_at_hit(o) is None or dist_at_hit(o) <= o.max_distance]
+    usable = [o for o in in_range if _resource_ok(o, ev)]
+    ev.option_count = len(usable)
+    if usable:
+        # 表示用: ゲージ不要の技を優先し、その中で一番発生の遅い（＝だいたい一番強い）技
+        # 通常技 > 投げ > 特殊技 > 必殺技 > SA の順に優先（派生技などの誤表示を避ける）
+        prio = {"N": 0, "T": 1, "U": 2, "S": 3, "A": 4, "": 0}
+        plain = [o for o in usable if o.resource is None] or usable
+        top = min(prio.get(o.category, 0) for o in plain)
+        best = max((o for o in plain if prio.get(o.category, 0) == top), key=lambda o: (o.startup, o.max_distance))
+        fastest = min(usable, key=lambda o: (o.startup, -o.max_distance))
+        ev.best_option = opt_label(best)
+        ev.fastest_option = opt_label(fastest)
+    if ev.outcome == "punished":
+        return
+    if ev.outcome == "pending":
+        ev.outcome = "missed" if usable else "not_punishable"
+        if not usable:
+            if in_range:
+                ev.note = L("ゲージが足りれば反撃可能", "Punishable with enough meter")
+            elif fast_enough:
+                ev.note = L("フレーム的には反撃可能だが距離が遠い", "Punishable on frames but too far")
+
+
+def _options_in_window(ev: BlockEvent, options: list, window: int):
+    """硬直が明けてから window F 以内に当たって届く技。(間に合う技, 届く技, ゲージも足りる技)"""
+    learned = [o for o in options if o.learned]
+    if learned and any(g is not None for g in ev.gaps):
+        def gap(o, k=0):
+            lst = ev.tgaps if o.kind == "throw" else ev.gaps
+            return lst[min(o.startup - 1 + k, len(lst) - 1)] if lst else None
+
+        def reaches(o):
+            for k, r in enumerate(o.reach_profile or (o.max_distance,)):
+                if o.startup + k > window:
+                    break
+                g = gap(o, k)
+                if g is not None and r >= g:
+                    return True
+            return False
+        fast = [o for o in learned if o.startup <= window]
+        reach_ok = [o for o in fast if reaches(o)]
+    else:
+        official = [o for o in options if not o.learned]
+        fast = [o for o in official if o.startup <= window]
+
+        def dist_at_hit(o):
+            return ev.distances[min(o.startup - 1, len(ev.distances) - 1)] if ev.distances else ev.distance
+        reach_ok = [o for o in fast if dist_at_hit(o) is None or dist_at_hit(o) <= o.max_distance]
+    return fast, reach_ok, [o for o in reach_ok if _resource_ok(o, ev)]
+
+
+GAP_EN = {
+    "interruptible": "Could interrupt",
+    "crushed": "Lost the mash",
+    "trap": "Frame trap",
+    "trap_crushed": "Mashed into trap",
+    "unverified": "Needs check",
+    "interrupted": "Interrupted",
+}
+GAP_JA = {
+    "interruptible": "割り込めた",
+    "crushed": "暴れ負け",
+    "trap": "フレームトラップ",
+    "trap_crushed": "暴れて潰された",
+    "unverified": "要確認",
+    "interrupted": "割り込み成功",
+}
+
+
+def judge_gap(ev: BlockEvent, options: list) -> None:
+    """相手の連携の隙間に割り込めたか。隙間 c F に対し、発生 s の技は s + k <= c のフレームで当たれば先に当たる。"""
+    if not ev.gap_frames or not (ev.outcome == "pressure" or ev.gap_link):
+        return
+    if ev.gap_link and ev.outcome in ("missed", "unverified", "punished"):
+        return  # 確反の見逃し・要確認として既に出しているので、隙間としては重ねて出さない
+    if ev.gap_link and ev.advantage is not None and ev.advantage > 0:
+        return  # 自分が有利なのに相手が出し直してきた場面は「打ち返し」で判定する（相手の番ではない）
+    c = ev.gap_frames
+    fast, reach_ok, usable = _options_in_window(ev, options, c)
+    ev.option_count = len(usable)
+    ev.best_option = ev.fastest_option = None
+    if usable:
+        plain = [o for o in usable if o.resource is None] or usable
+        prio = {"N": 0, "T": 1, "U": 2, "S": 3, "A": 4, "": 2}  # 同じ発生なら通常技を優先して表示
+        fastest = min(plain, key=lambda o: (o.startup, prio.get(o.category, 2), -o.max_distance))
+        ev.best_option = opt_label(fastest)
+        ev.fastest_option = ev.best_option
+        ev.gap_outcome = "crushed" if ev.gap_pressed and ev.gap_hit else "interruptible"
+        ev.note = L("暴れたが、もっと速い技なら割り込めた", "You pressed a button; a faster move would have won") \
+            if ev.gap_outcome == "crushed" else (L("隙間で被弾", "Got hit in the gap") if ev.gap_hit else "")
+        return
+    learned = [o for o in options if o.learned]
+    covered = {n for o in learned for n in o.official_names}
+    unknown = [o for o in options if not o.learned and o.startup <= c and _resource_ok(o, ev) and o.name not in covered] \
+        if learned and any(g is not None for g in ev.gaps) else []
+    if unknown:
+        ev.gap_outcome = "unverified"
+        names = L("、", ", ").join(opt_label(o) for o in sorted(unknown, key=lambda o: o.startup)[:3])
+        ev.note = L(f"まだ実測していない技なら割り込める可能性: {names}", f"An unmeasured move might interrupt: {names}")
+        return
+    ev.gap_outcome = "trap_crushed" if ev.gap_pressed and ev.gap_hit else "trap"
+    if reach_ok:
+        ev.note = L("ゲージが足りれば割り込めた", "Could interrupt with enough meter")
+    elif fast:
+        ev.note = L("間に合う技はあるが届かない", "Fast enough moves don't reach")
+    else:
+        ev.note = L("間に合う技なし（ガードが正解）", "No move is fast enough (blocking is correct)") if ev.gap_outcome == "trap" \
+            else L("間に合う技なし（暴れずにガードが正解）", "No move is fast enough (should have blocked)")
+
+
+TURN_EN = {
+    "taken": "Took your turn",
+    "missed": "Could take turn",
+    "lost": "Lost the exchange",
+    "whiff": "Whiffed",
+    "none": "No move wins",
+    "unverified": "Needs check",
+}
+TURN_JA = {
+    "taken": "打ち返し成功",
+    "missed": "打ち返せた",
+    "lost": "打ち返し負け",
+    "whiff": "空振り",
+    "none": "勝てる技なし",
+    "unverified": "要確認",
+}
+TURN_FOCUS = ("missed", "lost", "whiff", "unverified")  # レポートの打ち返しの表に出す結果
+TURN_MIN_ADVANTAGE = 1   # 打ち返しの表に出す最小の有利F（punish_config.json の turn_min_advantage で変更可）
+DEFAULT_OPP_STARTUP = 4  # 相手の最速技の発生（フレームデータが無いとき）
+
+
+def _turn_min_advantage(cfg: dict) -> int:
+    v = cfg.get("turn_min_advantage", TURN_MIN_ADVANTAGE)
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else TURN_MIN_ADVANTAGE
+
+
+def turn_focus(events, min_adv: int) -> list:
+    """打ち返しの表に出す場面（打ち返せた・負け・空振り・要確認で、有利が min_adv F 以上）。"""
+    return [e for e in events if e.turn_outcome in TURN_FOCUS and (e.advantage or 0) >= min_adv]
+
+
+def opponent_fastest_startup(cfg: dict, framedata: dict | None, opp_cid) -> int:
+    """相手キャラがニュートラルから出せる一番速い通常技・投げ（ゲージ不要）の発生。打ち返しの基準にする。
+    当て身・派生などの必殺技は「普通に押せるボタン」ではないので含めない。"""
+    v = cfg.get("turn_opponent_startup")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        return int(v)
+    fd = (framedata or {}).get(str(opp_cid)) if opp_cid is not None else None
+    starts = [int(m["startup"]) for m in (fd or {}).get("moves", [])
+              if m.get("punish") and not m.get("resource") and m.get("cat") in ("N", "T") and m.get("startup")]
+    return min(starts) if starts else DEFAULT_OPP_STARTUP
+
+
+def judge_turn(ev: BlockEvent, options: list, opp_startup: int) -> None:
+    """打ち返し: 相手の連携が終わって自分が有利（ただし確反は無い）なとき、相手の最速技より先に当たって届く技を出せたか。
+    有利 a F・相手の最速発生 o F なら、硬直が明けてすぐ出した発生 s の技は s < a + o で先に当たる（s = a + o は相打ち）。"""
+    if not ev.turn_scanned or ev.outcome != "not_punishable" or ev.advantage is None or ev.advantage <= 0:
+        return
+    w = ev.advantage + opp_startup - 1
+    ev.turn_window, ev.turn_opp_startup = w, opp_startup
+    fast, reach_ok, usable = _options_in_window(ev, options, w)
+    ev.turn_option_count = len(usable)
+    best = None
+    if usable:
+        plain = [o for o in usable if o.resource is None] or usable
+        prio = {"N": 0, "T": 1, "U": 2, "S": 3, "A": 4, "": 2}
+        best = min(plain, key=lambda o: (o.startup, prio.get(o.category, 2), -o.max_distance))
+        ev.turn_best = opt_label(best)
+    d, r = ev.turn_press_delay, ev.turn_result
+    if d is not None and r in ("hit", "guarded"):
+        ev.turn_outcome = "taken"
+        ev.turn_note = L("ヒット", "Hit") if r == "hit" else L("ガードさせた（攻めを取り返した）", "Blocked (you took your turn)")
+        c = ev.turn_contact
+        if c is not None and c >= w:  # 攻撃判定が出たフレーム = c。c <= w - 1 なら相手の最速技より先に当たる
+            ev.turn_note += L(f"。ただし当たるまで {c}F かかり、相手が最速技（{opp_startup}F）を出していたら負けていた",
+                              f", but it took {c}F to connect: it would have lost to the opponent's fastest move ({opp_startup}F)")
+        return
+    if d is not None and r in ("got_hit", "trade"):
+        ev.turn_outcome = "lost"
+        trade = L("相打ち。", "Traded. ") if r == "trade" else ""
+        if best is None:
+            ev.turn_note = trade + L("先に当たる技なし（相手の無敵技・パリィなどに負けた可能性）",
+                                     "No move would win (maybe an invincible move or parry)")
+        elif d > w - best.startup:
+            late = w - best.startup
+            ev.turn_note = trade + L(f"出すのが遅れた（{d}F後。{late}F後までに出せば {ev.turn_best} が先に当たる）",
+                                     f"Pressed late ({d}F after blockstun; {ev.turn_best} wins if pressed within {late}F)")
+        else:
+            ev.turn_note = trade + L(f"出した技では間に合わない・届かない（{ev.turn_best} なら先に当たる）",
+                                     f"The move you used was too slow or short ({ev.turn_best} would win)")
+        return
+    if d is not None:
+        ev.turn_outcome = "whiff"
+        ev.turn_note = L("技が当たらなかった（相手が下がった・届かない技を出した）",
+                         "Your move didn't connect (the opponent backed off, or it was out of range)")
+        return
+    if usable:
+        ev.turn_outcome = "missed"
+        ev.turn_note = L("技を出さずに相手に番を返した", "You didn't press, so the turn went back to the opponent")
+        if r == "got_hit":
+            ev.turn_note = L("相手が不利なのに出した技を被弾", "Got hit by a move the opponent pressed while minus")
+        elif r == "blocked":
+            ev.turn_note = L("相手が不利なのに出した技をガード", "Blocked a move the opponent pressed while minus")
+        return
+    learned = [o for o in options if o.learned]
+    covered = {n for o in learned for n in o.official_names}
+    unknown = [o for o in options if not o.learned and o.startup <= w and _resource_ok(o, ev) and o.name not in covered] \
+        if learned and any(g is not None for g in ev.gaps) else []
+    if unknown:
+        ev.turn_outcome = "unverified"
+        names = L("、", ", ").join(opt_label(o) for o in sorted(unknown, key=lambda o: o.startup)[:3])
+        ev.turn_note = L(f"まだ実測していない技なら先に当たる可能性: {names}", f"An unmeasured move might win: {names}")
+        return
+    ev.turn_outcome = "none"
+    if reach_ok:
+        ev.turn_note = L("ゲージが足りれば打ち返せた", "Could take your turn with enough meter")
+    elif fast:
+        ev.turn_note = L("間に合う技はあるが届かない（前に歩くのが正解）", "Fast enough moves don't reach (walk forward instead)")
+    else:
+        ev.turn_note = L("間に合う技なし", "No move is fast enough")
+
+
+MASH_EN = {"crushed": "Got beaten", "lucky": "Got away with it"}
+MASH_JA = {"crushed": "潰された", "lucky": "結果オーライ"}
+MASH_MAX_DELAY = 6  # ガード硬直が明けてから何F以内に出した技を「暴れ」とみなすか（punish_config.json の mash_max_delay で変更可）
+
+
+def _mash_max_delay(cfg: dict) -> int:
+    v = cfg.get("mash_max_delay", MASH_MAX_DELAY)
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else MASH_MAX_DELAY
+
+
+def opponent_buttons(opts: list, learned: list, fastest: int) -> list:
+    """不利なのに暴れた: 相手が普通に押せる技（ゲージ不要の通常技・投げ）。実測した技は実測リーチ、それ以外は公式データの目安。
+    実測した技は、公式データの最速技より速いもの（当て身・派生などの測り間違い）を除く。"""
+    ok_cat = ("N", "T", "")
+    lo = [o for o in learned if o.resource is None and o.category in ok_cat and o.startup >= fastest]
+    covered = {n for o in lo for n in o.official_names}
+    return lo + [o for o in opts if o.resource is None and o.category in ok_cat and o.name not in covered]
+
+
+def _rev_reaching(ev: "BlockEvent", opts: list, window: int) -> list:
+    """相手が動けるようになってすぐ出したとき、発生 + k <= window のフレームで自分に届く相手の技。"""
+    out = []
+    for o in opts:
+        if o.startup > window:
+            continue
+        if o.learned:
+            lst = ev.rev_tgaps if o.kind == "throw" else ev.rev_gaps
+            if not lst or all(g is None for g in lst):
+                continue
+            for k, r in enumerate(o.reach_profile or (o.max_distance,)):
+                if o.startup + k > window:
+                    break
+                g = lst[min(o.startup - 1 + k, len(lst) - 1)]
+                if g is not None and r >= g:
+                    out.append(o)
+                    break
+        else:
+            d = ev.rev_distances[min(o.startup - 1, len(ev.rev_distances) - 1)] if ev.rev_distances else ev.distance
+            if d is None or d <= o.max_distance:
+                out.append(o)
+    return out
+
+
+def judge_mash(ev: BlockEvent, opp_opts: list, opp_startup: int, my_startups: dict, max_delay: int) -> None:
+    """不利なのに暴れた: 相手の連携が相手有利（または五分）で終わったのに、ガード硬直が明けてすぐ技を出した場面。
+    自分の技の攻撃判定が出るのはガード硬直が明けてから m F 後（当たったフレーム、なければ 出したF + 発生 − 1）。
+    自分が a F 有利（不利ならマイナス）なら、発生 m − a F 以下で届く相手の技が先に当たる。
+    潰されたら crushed、相手が何もしなかった等で無事でも、そうした相手の技があれば lucky（結果オーライ）。"""
+    d = ev.turn_press_delay
+    if not ev.turn_scanned or ev.outcome != "not_punishable" or ev.advantage is None or ev.advantage > 0 \
+            or d is None or d > max_delay:
+        return
+    if ev.turn_press_state == "SUPER":
+        return  # SA は無敵のものが多く、切り返しとして正しい場合があるので数えない
+    got = ev.turn_result in ("got_hit", "trade")
+    if ev.turn_contact is not None:
+        mine = ev.turn_contact
+    else:
+        s = my_startups.get(ev.turn_press_action) if ev.turn_press_action is not None else None
+        mine = d + (s or opp_startup) - 1   # 発生が分からない技は、相手の最速技と同じ速さとみなす
+    window = mine - ev.advantage
+    beaters = _rev_reaching(ev, opp_opts, window)
+    if not beaters and not got:
+        return  # 相手の技が間に合わない・届かない（暴れても問題なかった）
+    ev.mash_window = window
+    if beaters:
+        prio = {"N": 0, "T": 1, "": 0}
+        b = min(beaters, key=lambda o: (o.startup, prio.get(o.category, 0), -o.max_distance))
+        ev.mash_beater = opt_label(b)
+    if got:
+        ev.mash_outcome = "crushed"
+        ev.mash_note = L("相打ち", "Traded") if ev.turn_result == "trade" else L("相手の技に潰された", "The opponent's move beat yours")
+        return
+    ev.mash_outcome = "lucky"
+    if ev.turn_result in ("hit", "guarded"):
+        ev.mash_note = L(f"当たったが、相手が {ev.mash_beater} を出していたら負けていた",
+                         f"It connected, but {ev.mash_beater} would have beaten it")
+    else:
+        ev.mash_note = L(f"相手が技を出さなかったので無事だった（{ev.mash_beater} なら先に当たっていた）",
+                         f"The opponent didn't press, so you got away with it ({ev.mash_beater} would have beaten you)")
+
+
+ATTACK_JA = {"punished": "確反を取られた", "interrupted": "連携に割り込まれた", "minus_press": "不利で技を振った",
+             "slow_followup": "出し直しが間に合わなかった"}
+ATTACK_EN = {"punished": "Got punished", "interrupted": "String interrupted", "minus_press": "Pressed while minus",
+             "slow_followup": "Follow-up too slow"}
+ATTACK_ORDER = ("punished", "interrupted", "slow_followup", "minus_press")
+
+
+def review_attack(ev: BlockEvent, minus_max: int, link_max: int) -> None:
+    """攻めの反省: 相手（ev.defender）にガードさせた自分の攻めのあと、自分が被弾した場面を分類する。
+    punished = ガードされた技に確定反撃を入れられた / interrupted = キャンセルで続けた連携に割り込まれた /
+    minus_press = 自分が不利（相手有利）なのに minus_max F 以内に技を出して、相手の技を被弾した /
+    slow_followup = 自分が有利・五分なのに、出し直した技（link_max F 以内）が相手の技に負けた。
+    被弾しなかった場面（相手が反撃を見逃した、割り込まれなかった など）は数えない。"""
+    if ev.outcome == "punished":
+        ev.atk_outcome, ev.atk_damage, ev.atk_counter = "punished", ev.punish_damage, ev.punish_counter
+        return
+    if ev.gap_outcome == "interrupted":
+        ev.atk_outcome, ev.atk_damage, ev.atk_counter = "interrupted", ev.punish_damage, ev.punish_counter
+        return
+    d = ev.atk_press_delay
+    if ev.turn_result not in ("hit", "trade") or d is None or ev.advantage is None:
+        return
+    if ev.atk_press_state == "SUPER":
+        return  # SA は無敵のものが多く、切り返しとして正しい場合があるので数えない
+    if ev.advantage > 0 and d <= minus_max:
+        ev.atk_outcome = "minus_press"
+    elif ev.advantage <= 0 and d <= link_max:
+        ev.atk_outcome = "slow_followup"
+    else:
+        return
+    ev.atk_damage, ev.atk_counter = ev.turn_damage, ev.turn_counter
+
+
+def attack_summary(events) -> dict:
+    """攻めの反省の集計（種類ごとの件数と、失った体力の合計）。"""
+    out = {k: 0 for k in ATTACK_ORDER}
+    for e in events:
+        out[e.atk_outcome] = out.get(e.atk_outcome, 0) + 1
+    out["damage"] = sum(e.atk_damage or 0 for e in events)
+    out["total"] = len(events)
+    return out
+
+
+def mash_summary(events, include_zero: bool = False) -> list:
+    """不利なのに暴れた: 相手の技ごとに、その技で相手有利のまま連携が終わった回数と、そこで暴れた回数。暴れた回数の多い順。
+    include_zero = True なら、暴れなかった技も含める（「この技の後に暴れていない」ことを確かめる用）。"""
+    groups: dict = {}
+    for e in events:
+        if not e.turn_scanned or e.outcome != "not_punishable" or e.advantage is None or e.advantage > 0:
+            continue
+        g = groups.setdefault(e.blocked_action, {"action": e.blocked_action, "name": e.blocked_move_name, "advs": [],
+                                                   "n": 0, "crushed": 0, "lucky": 0})
+        g["n"] += 1
+        g["advs"].append(e.advantage)
+        if e.mash_outcome:
+            g[e.mash_outcome] += 1
+    rows = [g for g in groups.values() if include_zero or g["crushed"] + g["lucky"]]
+    return sorted(rows, key=lambda g: (-(g["crushed"] + g["lucky"]), -g["n"]))
+
+
+def load_excluded(path: str | None) -> dict:
+    """キャラID(str) → 反撃に使わない技名の集合。"""
+    try:
+        with open(path or DEFAULT_EXCLUDED, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {str(c): {str(n) for n in v} for c, v in (raw.get("chars") or {}).items() if isinstance(v, list)}
+
+
+def set_excluded(path: str | None, char_id, name: str, exclude: bool) -> dict:
+    path = path or DEFAULT_EXCLUDED
+    ex = load_excluded(path)
+    names = ex.setdefault(str(char_id), set())
+    if exclude:
+        names.add(name)
+    else:
+        names.discard(name)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"chars": {c: sorted(v) for c, v in sorted(ex.items()) if v}}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    return ex
+
+
+def apply_excluded(options: list, learned: list, excluded: set) -> tuple[list, list]:
+    """除外した技を反撃候補から外す。実測技は、対応しそうな公式技が全部除外されていれば外す。"""
+    opts = [o for o in options if o.name not in excluded]
+    lout = []
+    for lo in learned:
+        if lo.name in excluded:
+            continue
+        if lo.official_names:
+            keep = tuple(n for n in lo.official_names if n not in excluded)
+            if not keep:
+                continue
+            if keep != lo.official_names:
+                lo = replace(lo, official_names=keep)
+        lout.append(lo)
+    return opts, lout
+
+
+@dataclass
+class SideReport:
+    side: int
+    name: str
+    char: str
+    events: list = field(default_factory=list)
+    hit_table: dict = field(default_factory=dict)
+    options: list = field(default_factory=list)   # 表示用（除外した技も含む）
+    learned: list = field(default_factory=list)
+    char_id: object = None
+    excluded: set = field(default_factory=set)
+    opp_startup: int = DEFAULT_OPP_STARTUP  # 打ち返しの基準にした相手の最速技の発生
+    attack_events: list = field(default_factory=list)  # 攻めの反省（自分の攻めのあと被弾した場面）
+
+
+def collect_hit_table(rep: Replay, rounds: dict, side: int, move_names: dict) -> dict:
+    """自分の技が当たった/ガードされたときの距離と、発生フレームの目安を集計する（距離調整用）。"""
+    table: dict = {}
+    opp = 1 - side
+    for frames in rounds.values():
+        for prev, cur in zip(frames, frames[1:]):
+            o_prev, o_cur = prev.p[opp], cur.p[opp]
+            started = _got_hit(rep, o_prev, o_cur) or \
+                      (_gt0(o_cur.get("blockstun")) and not _gt0(o_prev.get("blockstun")))
+            if not started:
+                continue
+            me = cur.p[side]
+            if (me.get("posY") or 0) > 0.05 or (o_cur.get("posY") or 0) > 0.05:
+                continue
+            aid = me.get("action_id")
+            if aid is None or me.get("posX") is None or o_cur.get("posX") is None:
+                continue
+            dist = abs(me["posX"] - o_cur["posX"])
+            row = table.setdefault(aid, {"name": move_names.get(int(aid), ""), "count": 0,
+                                         "max_distance": 0.0, "min_action_frame": None})
+            row["count"] += 1
+            row["max_distance"] = max(row["max_distance"], dist)
+            af = me.get("action_frame")
+            if af is not None and (row["min_action_frame"] is None or af < row["min_action_frame"]):
+                row["min_action_frame"] = af
+    return table
+
+
+# 配布版の punish_config.json に入れてある初期値（書き換えていなければ未設定とみなす）
+MY_NAME_PLACEHOLDERS = {"yourcfnname", "あなたのcfn名"}
+
+
+def my_names_of(cfg: dict) -> list:
+    """設定の my_names。文字列1つで書かれていても受け付け、初期値のままのものは除く。"""
+    raw = cfg.get("my_names") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(n).strip() for n in raw
+            if isinstance(n, (str, int)) and str(n).strip() and str(n).strip().lower() not in MY_NAME_PLACEHOLDERS]
+
+
+def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict | None = None,
+            learned: LearnedDB | None = None, excluded: dict | None = None) -> dict:
+    """learned を渡すとその DB に今回の試合の技を追加して使う（渡さなければ今回の試合だけで実測）。"""
+    if framedata is None:
+        framedata = load_framedata(cfg.get("framedata") or DEFAULT_FRAMEDATA)
+    register_en_names(framedata)
+    rep = load_replay(path)
+    if excluded is None:
+        excluded = load_excluded(cfg.get("excluded_moves_file"))
+    db = learned if learned is not None else LearnedDB(None)
+    db.add_replay(rep)
+    has_boxes = any(f.p[s].get("hurt_x") is not None for f in rep.frames[:: max(1, len(rep.frames) // 200)] for s in (0, 1))
+    rounds = split_rounds(rep)
+    char_names = load_char_names(moves_dir)
+    my_names = {n.lower() for n in my_names_of(cfg)}
+    sides = [s for s in (0, 1) if rep.name(s).lower() in my_names] or [0, 1]
+
+    all_frames = [f for lst in rounds.values() for f in lst]
+    gap = max((frame_gap_ratio(lst) for lst in rounds.values()), default=0.0)
+
+    reports = []
+    for side in sides:
+        cid = rep.char_id(side)
+        cname = char_names.get(int(cid)) if cid is not None and int(cid) in char_names else (f"char_{cid}" if cid is not None else "?")
+        opp_moves = load_move_names(moves_dir, rep.char_id(1 - side))
+        my_moves = load_move_names(moves_dir, cid)
+        my_namer = db.namer(cid, framedata)
+        opp_namer = db.namer(rep.char_id(1 - side), framedata)
+
+        def opp_name(aid):
+            if aid is None:
+                return None
+            return move_label(opp_namer.label(aid) or opp_moves.get(int(aid)))
+        options = options_for(cfg, cname, cid, framedata)
+        lopts = learned_options(db, cid, cfg, framedata, my_moves, my_namer) if has_boxes else []
+        fd = framedata.get(str(cid)) if cid is not None else None
+        sr = SideReport(side=side, name=rep.name(side), char=(L(f"{fd['name']} / {fd['en']}", fd['en']) if fd else cname))
+        sr.options = options
+        sr.learned = lopts
+        sr.char_id = cid
+        sr.excluded = set(excluded.get(str(cid), ())) if cid is not None else set()
+        use_opts, use_learned = apply_excluded(options, lopts, sr.excluded)
+        options = use_opts + use_learned
+        opp_startup = opponent_fastest_startup(cfg, framedata, rep.char_id(1 - side))
+        sr.opp_startup = opp_startup
+        opp_cid = rep.char_id(1 - side)
+        opp_cname = char_names.get(int(opp_cid)) if opp_cid is not None and int(opp_cid) in char_names else None
+        opp_opts = opponent_buttons(
+            options_for(cfg, opp_cname, opp_cid, framedata),
+            learned_options(db, opp_cid, cfg, framedata, opp_moves, opp_namer) if has_boxes else [], opp_startup)
+        my_startups = db.startups(cid) if cid is not None else {}
+        max_delay = _mash_max_delay(cfg)
+        link_max = int(cfg.get("link_gap_max_frames", LINK_GAP_MAX))
+
+        def my_name(aid):
+            if aid is None:
+                return None
+            return move_label(my_namer.label(aid) or my_moves.get(int(aid)))
+        for rno, frames in sorted(rounds.items()):
+            for ev in find_block_events(rep, frames, side, cfg):
+                judge(ev, options)
+                judge_gap(ev, options)
+                judge_turn(ev, options, opp_startup)
+                judge_mash(ev, opp_opts, opp_startup, my_startups, max_delay)
+                ev.attacker_move_name = opp_name(ev.attacker_action)
+                ev.next_move_name = opp_name(ev.next_action)
+                ev.via_move_names = [opp_name(a) or f"#{a}" for a in ev.via_actions]
+                ev.turn_opp_move_name = opp_name(ev.turn_opp_action)
+                ev.blocked_move_name = opp_name(ev.blocked_action)
+                ev.turn_press_name = my_name(ev.turn_press_action)
+                sr.events.append(ev)
+            # 攻めの反省: 相手をガードした側として見て、自分（攻めていた側）が被弾した場面を拾う
+            for ev in find_block_events(rep, frames, 1 - side, cfg):
+                review_attack(ev, max_delay, link_max)
+                if not ev.atk_outcome:
+                    continue
+                ev.attacker_move_name = my_name(ev.attacker_action)
+                ev.blocked_move_name = my_name(ev.blocked_action)
+                ev.next_move_name = my_name(ev.next_action)
+                ev.via_move_names = [my_name(a) or f"#{a}" for a in ev.via_actions]
+                ev.atk_press_name = my_name(ev.atk_press_action)
+                ev.punisher_move_name = opp_name(ev.punisher_action)
+                ev.turn_press_name = opp_name(ev.turn_press_action)
+                sr.attack_events.append(ev)
+        sr.hit_table = collect_hit_table(rep, rounds, side, {**my_moves, **{a: move_label(my_namer.label(a)) for a in my_namer.internal}})
+        reports.append(sr)
+    return {
+        "replay": rep,
+        "sides": reports,
+        "frame_count": len(all_frames),
+        "gap_ratio": gap,
+        "act_st_known": bool(rep.act_st_names),
+        "has_boxes": has_boxes,
+        "turn_min_advantage": _turn_min_advantage(cfg),
+        "names_unknown": bool(rep.info.get("names_dropped")) and bool(my_names),
+    }
+
+
+# ---------------------------------------------------------------------------
+# HTML 出力
+# ---------------------------------------------------------------------------
+
+OUTCOME_EN = {
+    "missed": "Missed",
+    "punished": "Punished",
+    "not_punishable": "Not punishable",
+    "pressure": "Pressure",
+    "unknown": "Unknown",
+    "unverified": "Needs check",
+}
+OUTCOME_JA = {
+    "missed": "見逃し",
+    "punished": "反撃成功",
+    "not_punishable": "確反なし",
+    "pressure": "連携",
+    "unknown": "判定不能",
+    "unverified": "要確認",
+}
+
+CSS = """
+body{font-family:'Segoe UI','Yu Gothic UI','Meiryo',sans-serif;background:#15171c;color:#e6e6e6;margin:24px;}
+h1{font-size:20px;margin:0 0 4px} h2{font-size:17px;margin:28px 0 8px;border-bottom:1px solid #333;padding-bottom:4px}
+.meta{color:#999;font-size:13px}
+.cards{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
+.card{background:#1f232b;border-radius:8px;padding:10px 16px;min-width:110px}
+.card b{display:block;font-size:26px}
+.missed b{color:#ff6b6b} .punished b{color:#5ad17a}
+table{border-collapse:collapse;width:100%;font-size:13px;margin-top:6px}
+th,td{padding:5px 8px;border-bottom:1px solid #2a2e37;text-align:left}
+th{color:#aaa;font-weight:normal}
+tr.missed td{background:#3a1f22} tr.punished td{background:#1d3324} tr.unverified td{background:#33301d}
+tr.interruptible td,tr.crushed td{background:#2a2140} tr.interrupted td{background:#1d3324} tr.trap_crushed td{background:#22262e}
+.interruptible b{color:#b48cff} h3{font-size:15px;margin:18px 0 4px;color:#cbd}
+.unverified b{color:#e0c060}
+tr.t_missed td,tr.t_lost td{background:#1b2a3f} tr.t_taken td{background:#1d3324} tr.t_unverified td{background:#33301d}
+tr.t_whiff td{background:#22262e} .turn b{color:#6cb6ff}
+tr.m_crushed td{background:#3a2a1d} tr.m_lucky td{background:#33301d} .mash b{color:#ffa94d}
+tr.a_punished td{background:#3a1f22} tr.a_interrupted td,tr.a_slow_followup td{background:#2a2140} tr.a_minus_press td{background:#3a2a1d}
+.attack b{color:#ff8f8f}
+td:first-child,th{white-space:nowrap} .nw{white-space:nowrap}
+.adv{font-weight:bold} .warn{background:#4a3b12;padding:8px 12px;border-radius:6px;margin:8px 0}
+details{margin-top:10px} summary{cursor:pointer;color:#9ab}
+button.jump{background:#2b4a6b;color:#fff;border:0;border-radius:4px;padding:2px 8px;cursor:pointer}
+button.jump:hover{background:#3a6491}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#262b35;border:1px solid #445;
+  padding:10px 18px;border-radius:8px;display:none;font-size:14px;max-width:80%}
+#toast.error{border-color:#a44} #toast.done{border-color:#4a6}
+tr.off td{opacity:.45} input.use{cursor:pointer;transform:scale(1.2)}
+a.back{display:inline-block;margin-bottom:10px;color:#9cf;text-decoration:none;background:#1f232b;padding:4px 12px;border-radius:6px}
+a.back:hover{background:#2b3240}
+"""
+
+# レポートの ▶ ボタン: watch のサーバー経由で、ゲーム側スクリプトに「この場面へ飛べ」と伝える
+JUMP_JS = """
+<div id=toast></div>
+<script>
+(function(){
+  const M = __MSG__;
+  const toast = document.getElementById('toast');
+  let timer = null;
+  function show(msg, cls){ toast.textContent = msg; toast.className = cls || ''; toast.style.display = 'block'; }
+  async function poll(id, until){
+    try {
+      const r = await fetch('/api/jump_status?id=' + encodeURIComponent(id), {cache:'no-store'});
+      const s = await r.json();
+      if (s && s.id === id && s.state !== 'pending'){
+        show(s.message || s.state, s.state);
+        if (s.state !== 'running') { timer = setTimeout(() => toast.style.display = 'none', 6000); return; }
+      }
+    } catch (e) {}
+    if (Date.now() > until) { show(M.noreply, 'error'); return; }
+    timer = setTimeout(() => poll(id, until), 400);
+  }
+  if (location.protocol === 'file:') { const a = document.querySelector('a.back'); if (a) a.style.display = 'none'; }
+  // 反撃候補の「使う」チェック: 保存して、このレポートを解析し直す
+  const KEEP = 'sf6punish_open_opts';
+  if (sessionStorage.getItem(KEEP)) {
+    sessionStorage.removeItem(KEEP);
+    document.querySelectorAll('details.opts').forEach(d => d.open = true);
+  }
+  document.addEventListener('change', async ev => {
+    const c = ev.target.closest('input.use');
+    if (!c) return;
+    clearTimeout(timer);
+    if (location.protocol === 'file:') { c.checked = !c.checked; show(M.exfile, 'error'); return; }
+    show(M.saving);
+    try {
+      const r = await fetch('/api/exclude', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({char: c.dataset.char, name: c.dataset.name, exclude: !c.checked,
+                              report: decodeURIComponent(location.pathname.split('/').pop())})});
+      const s = await r.json();
+      if (!s.ok) { c.checked = !c.checked; show(s.message || M.savefail, 'error'); return; }
+      if (s.reanalyzed) { show(s.message, 'done'); sessionStorage.setItem(KEEP, '1'); setTimeout(() => location.reload(), 500); }
+      else { show(s.message, 'done'); c.closest('tr').classList.toggle('off', !c.checked); }
+    } catch (e) { c.checked = !c.checked; show(M.savefail2, 'error'); }
+  });
+  document.addEventListener('click', async ev => {
+    const b = ev.target.closest('button.jump');
+    if (!b) return;
+    clearTimeout(timer);
+    if (location.protocol === 'file:') { show(M.jumpfile, 'error'); return; }
+    show(M.sending);
+    try {
+      const r = await fetch('/api/jump', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({round: +b.dataset.r, st: +b.dataset.st, replay_id: document.body.dataset.replay || '',
+                              chars: document.body.dataset.chars || ''})});
+      const s = await r.json();
+      if (!s.ok) { show(s.message || M.sendfail, 'error'); return; }
+      show(M.waiting);
+      poll(s.id, Date.now() + 30000);
+    } catch (e) { show(M.sendfail2, 'error'); }
+  });
+})();
+</script>
+"""
+
+JS_MSG = {
+    "noreply": ("ゲームから応答がありません。SF6でリプレイを再生中か、REFrameworkのスクリプトが動いているか確認してください",
+                "No response from the game. Check that a replay is playing in SF6 and the REFramework script is running."),
+    "exfile": ("除外の設定は「python sf6_punish.py watch」で開いたレポートでだけ使えます",
+               "Excluding moves only works in reports opened through the watcher (start_watch.bat)."),
+    "saving": ("保存しています…", "Saving…"),
+    "savefail": ("保存に失敗しました", "Could not save."),
+    "savefail2": ("保存に失敗しました（watch が終了していませんか？）", "Could not save (is the watcher still running?)."),
+    "jumpfile": ("場面ジャンプは「python sf6_punish.py watch」で開いたレポートでだけ使えます",
+                 "Jumping only works in reports opened through the watcher (start_watch.bat)."),
+    "sending": ("ゲームに送信中…", "Sending to the game…"),
+    "sendfail": ("送信に失敗しました", "Could not send."),
+    "waiting": ("ゲームの応答を待っています…", "Waiting for the game…"),
+    "sendfail2": ("送信に失敗しました（watch が終了していませんか？）", "Could not send (is the watcher still running?)."),
+}
+
+
+def _jump_js() -> str:
+    msg = {k: L(ja, en) for k, (ja, en) in JS_MSG.items()}
+    return JUMP_JS.replace("__MSG__", json.dumps(msg, ensure_ascii=False).replace("</", "<\\/"))
+
+
+_LIVE_REPORT = False  # 描画中のレポートがオンライン対戦中の記録（▶ はその試合のリプレイを開いてから）
+
+
+def _jump_cell(ev, st: int | None = None) -> str:
+    """▶ と 🎬。st を渡すとその stage_timer の場面（渡さなければ ev のガード開始）。"""
+    title = L("対戦履歴でこの試合のリプレイを開いてから押してください", "Open this match's replay from the Battle Log first") if _LIVE_REPORT else _jump_title()
+    st = ev.stage_timer if st is None else st
+    return f"<td class=nw><button class=jump title='{title}' data-r={ev.round} data-st={st}>▶</button>{_video_button(ev, st)}</td>"
+
+
+def attack_st(ev) -> int:
+    """攻めの反省の場面: 最後にガードさせた自分の技（連続ガードの最初ではなく、被弾の直前）。"""
+    return ev.last_block_st if ev.last_block_st is not None else ev.stage_timer
+
+
+def is_live_capture(info: dict) -> bool:
+    """オンライン対戦中に記録したデータ（Live 版）。"""
+    return info.get("source") == "online"
+
+
+def _jump_title() -> str:
+    return L("SF6のリプレイをこの場面へ移動", "Jump the SF6 replay to this moment")
+
+
+def _fmt_move(ev) -> str:
+    name = getattr(ev, "attacker_move_name", None)
+    if name:
+        return f"{html.escape(name)} <span class=meta>#{ev.attacker_action}</span>"
+    return f"#{ev.attacker_action}" if ev.attacker_action is not None else "-"
+
+
+def _fmt_adv(ev) -> str:
+    if ev.advantage is None:
+        return "-"
+    s = L(f"相手 {-ev.advantage:+d}F", f"Opp {-ev.advantage:+d}F")
+    if ev.advantage_source == "estimated":
+        s += L("<span class=meta>（推定）</span>", " <span class=meta>(est.)</span>")
+    return s
+
+
+def _fmt_damage(ev) -> str:
+    return L(f"{ev.punish_damage or '?'}ダメージ", f"{ev.punish_damage or '?'} damage") + \
+        (L("（パニッシュカウンター）", " (Punish Counter)") if ev.punish_counter else "")
+
+
+def _event_rows(events, show_note=True) -> str:
+    rows = []
+    for ev in events:
+        timer = ev.round_timer if ev.round_timer is not None else "-"
+        dmg = _fmt_damage(ev) if ev.outcome == "punished" else ""
+        rows.append(
+            f"<tr class={ev.outcome}>{_jump_cell(ev)}"
+            f"<td>R{ev.round + 1}</td><td>{timer}</td>"
+            f"<td>{_fmt_move(ev)}</td><td class=adv>{_fmt_adv(ev)}</td>"
+            f"<td>{'-' if ev.distance is None else f'{ev.distance:.2f}'}</td>"
+            f"<td>{(OUTCOME_JA if LANG == 'ja' else OUTCOME_EN).get(ev.outcome, ev.outcome)}</td>"
+            f"<td title='{html.escape(L('最速: ', 'Fastest: ') + (ev.fastest_option or '-') + L(f' ／ 候補 {ev.option_count} 技', f' / {ev.option_count} options'), quote=True)}'>{html.escape(ev.best_option or '-')}</td>"
+            f"<td>{html.escape(ev.defender_did or '-')}</td>"
+            f"<td>{html.escape(dmg or (ev.note if show_note else ''))}{L(' 〔バーンアウト中〕', ' [Burnout]') if ev.defender_burnout else ''}</td></tr>"
+        )
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>相手の技</th><th>フレーム</th><th>距離</th>"
+             "<th>結果</th><th>入れられた技</th><th>あなたの行動</th><th>備考</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Opponent's move</th><th>Frames</th><th>Distance</th>"
+             "<th>Result</th><th>Punish you had</th><th>What you did</th><th>Notes</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _fmt_reach(o) -> str:
+    """発生した瞬間のリーチ（前進して伸びる技は → 最大 も付ける）。"""
+    prof = o.reach_profile
+    if not prof:
+        return f"{o.max_distance:.2f}"
+    if o.max_distance - prof[0] >= 0.05:
+        return f"{prof[0]:.2f} → {L('最大', 'max')} {o.max_distance:.2f}"
+    return f"{prof[0]:.2f}"
+
+
+def _jump_replay_id(info: dict) -> str:
+    rid = str(info.get("replay_id") or "")
+    return "" if rid in ("nil", "noid") else rid
+
+
+RESOURCE_JA = {None: "", "OD": "ドライブ2本", "DI": "ドライブ1本", "SA1": "SA1本", "SA2": "SA2本", "SA3": "SA3本",
+               "CA": "SA3本＋体力25%以下", "SA": "SA"}
+RESOURCE_EN = {None: "", "OD": "2 Drive bars", "DI": "1 Drive bar", "SA1": "1 SA bar", "SA2": "2 SA bars", "SA3": "3 SA bars",
+               "CA": "3 SA bars + HP ≤ 25%", "SA": "SA"}
+
+
+def _res(r) -> str:
+    return (RESOURCE_JA if LANG == "ja" else RESOURCE_EN).get(r, r or "")
+
+
+def _options_table(sr) -> str:
+    """反撃候補（公式フレームデータ）と実測した技を1つの表に。実測済みの技は実測リーチ、未実測は「未実測」。"""
+    exact = {}       # 公式の技名 → 実測した技（対応が1つに決まるもの）
+    shared = {}      # 公式の技名 → 同じ発生の実測技（技名が分からず、どれが本当にこの技か特定できない）
+    for lo in sr.learned:
+        for n in lo.official_names:
+            if len(lo.official_names) == 1:
+                exact.setdefault(n, lo)
+            else:
+                shared.setdefault(n, []).append(lo)
+    rows, used = [], set()
+    cid = html.escape(str(sr.char_id if sr.char_id is not None else ""), quote=True)
+
+    def use_cell(name):
+        on = name not in sr.excluded
+        return (f"<td><input type=checkbox class=use data-char='{cid}' data-name='{html.escape(name, quote=True)}'"
+                f"{' checked' if on else ''} title='{L('反撃候補に使う', 'Use as a punish option')}'></td>"), ("" if on else " class=off")
+
+    for o in sorted(sr.options, key=lambda o: (o.startup, o.name)):
+        lo = exact.get(o.name)
+        if lo:
+            used.add(id(lo))
+            reach, n = _fmt_reach(lo), L(f"{lo.samples}回", f"{lo.samples}×")
+        elif o.name in shared:
+            for lo in shared[o.name]:
+                used.add(id(lo))
+            rs = [(lo.reach_profile or (lo.max_distance,))[0] for lo in shared[o.name]]
+            rng = f"{min(rs):.2f}" if max(rs) - min(rs) < 0.01 else f"{min(rs):.2f}〜{max(rs):.2f}"
+            reach, n = L(f"<span class=meta>未特定（発生{o.startup}Fの技: {rng}）</span>",
+                         f"<span class=meta>Unidentified ({o.startup}F moves: {rng})</span>"), ""
+        else:
+            reach, n = L("<span class=meta>未実測</span>", "<span class=meta>Not measured</span>"), ""
+        cell, cls = use_cell(o.name)
+        rows.append(f"<tr{cls}>{cell}<td>{o.startup}F</td><td>{html.escape(move_label(o.name))}</td><td class=nw>{L('投げ', 'Throw') if o.category == 'T' else L('打撃', 'Strike')}</td>"
+                    f"<td class=nw>{_res(o.resource)}</td><td>{reach}</td><td class=nw>{n}</td></tr>")
+    for lo in sorted(sr.learned, key=lambda o: (o.startup, o.name)):
+        if id(lo) in used or lo.name in exact or lo.name in {o.name for o in sr.options} or lo.official_names:
+            continue
+        cell, cls = use_cell(lo.name)
+        rows.append(f"<tr{cls}>{cell}<td>{lo.startup}F</td><td>{html.escape(move_label(lo.name))} <span class=meta>{L('（公式の反撃候補外）', '(not in official candidates)')}</span></td>"
+                    f"<td>{L('投げ', 'Throw') if lo.kind == 'throw' else L('打撃', 'Strike')}</td><td>{_res(lo.resource)}</td>"
+                    f"<td>{_fmt_reach(lo)}</td><td>{L(f'{lo.samples}回', f'{lo.samples}×')}</td></tr>")
+    measured = sum(1 for o in sr.options if o.name in exact)
+    n_off = sum(1 for o in sr.options if o.name in sr.excluded)
+    if LANG != "ja":
+        off_txt = f", {n_off} excluded" if n_off else ""
+        return (f"<details class=opts><summary>Punish options ({len(sr.options)} moves, reach measured for {measured}{off_txt})</summary>"
+                "<p class=meta>Untick \"Use\" to remove a move from punish candidates; it is then not used for missed / needs-check / "
+                "interrupt / turn-taking judgements either (applies to all reports for this character).</p>"
+                "<table><tr><th>Use</th><th>Startup</th><th>Move</th><th>Type</th><th>Meter</th><th>Measured reach</th><th>Samples</th></tr>"
+                f"{''.join(rows)}</table><p class=meta>Startup = official frame data. Measured reach = distance from where the move was "
+                "performed to the front of its hitbox on the first active frame (moves that travel forward also show the max). It is compared "
+                "with the distance to the opponent's hurtbox (the report's Distance column is center-to-center, about 0.4 larger). "
+                "Unidentified = a move with that startup was measured but its name is unknown, so it can't be matched to this move. "
+                "To measure a move, perform it in Training Mode and press \"Save now\" in the REFramework menu.</p></details>")
+    off_txt = f"・除外 {n_off}技" if n_off else ""
+    return (f"<details class=opts><summary>反撃候補の技（{len(sr.options)}技・うちリーチ実測済み {measured}技{off_txt}）</summary>"
+            "<p class=meta>「使う」のチェックを外した技は反撃候補から外れ、見逃し・要確認・割り込み・打ち返しの判定にも使いません（このキャラの全レポートに反映）。</p>"
+            "<table><tr><th>使う</th><th>発生</th><th>技</th><th>種類</th><th>ゲージ</th><th>実測リーチ</th><th>実測回数</th></tr>"
+            f"{''.join(rows)}</table><p class=meta>発生 = 公式フレームデータ。実測リーチ = 技を出した位置から、発生した瞬間の攻撃判定の先端まで"
+            "（前進して伸びる技は最大値も表示）。判定は相手のやられ判定までの距離と比べます（レポートの「距離」列は両者の中心間なので、"
+            "相手のやられ判定の幅 約0.4 だけ大きくなります）。未特定 = 同じ発生の技を実測したが、技名が分からずどれがこの技か決められないもの"
+            "（記録スクリプトが技名を保存するようになったので、次の対戦から順に特定されます）。未実測の技は、トレーニングモードで出して REFramework メニューの"
+            "「今すぐ保存」を押すと実測できます。</p></details>")
+
+
+def _gap_rows(events) -> str:
+    rows = []
+    for ev in events:
+        timer = ev.round_timer if ev.round_timer is not None else "-"
+        nxt = f"{html.escape(ev.next_move_name)} <span class=meta>#{ev.next_action}</span>" if ev.next_move_name else \
+            (f"#{ev.next_action}" if ev.next_action is not None else "-")
+        nxt = "".join(f"{html.escape(v)} → " for v in ev.via_move_names) + nxt
+        rows.append(
+            f"<tr class={ev.gap_outcome}>{_jump_cell(ev)}"
+            f"<td>R{ev.round + 1}</td><td>{timer}</td>"
+            f"<td>{_fmt_move(ev)} → {nxt}{L(' <span class=meta>（出し直し）</span>', ' <span class=meta>(re-press)</span>') if ev.gap_link else ''}</td><td class=adv>{'-' if ev.gap_frames is None else f'{ev.gap_frames}F'}</td>"
+            f"<td>{'-' if ev.distance is None else f'{ev.distance:.2f}'}</td>"
+            f"<td>{(GAP_JA if LANG == 'ja' else GAP_EN).get(ev.gap_outcome, ev.gap_outcome or '-')}</td>"
+            f"<td>{html.escape(ev.best_option or '-')}</td>"
+            f"<td>{html.escape(ev.defender_did or '-')}{L('（被弾）', ' (hit)') if ev.gap_hit else ''}</td>"
+            f"<td>{html.escape(_fmt_damage(ev) if ev.gap_outcome == 'interrupted' else (ev.note or ''))}</td></tr>"
+        )
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>相手の連携</th><th>隙間</th><th>距離</th>"
+             "<th>結果</th><th>割り込めた技</th><th>あなたの行動</th><th>備考</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Opponent's string</th><th>Gap</th><th>Distance</th>"
+             "<th>Result</th><th>Interrupt you had</th><th>What you did</th><th>Notes</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _turn_rows(events) -> str:
+    rows = []
+    for ev in events:
+        timer = ev.round_timer if ev.round_timer is not None else "-"
+        if ev.turn_press_delay is not None:
+            mine = ev.turn_press_name or (f"#{ev.turn_press_action}" if ev.turn_press_action is not None else L("技", "Attack"))
+            did = html.escape(mine) + L(f"（{ev.turn_press_delay}F後）", f" ({ev.turn_press_delay}F after)")
+        else:
+            did = html.escape(ev.turn_did or "-")
+        opp = "-"
+        if ev.turn_result in ("got_hit", "trade", "blocked") and (ev.turn_opp_move_name or ev.turn_opp_action is not None):
+            name = html.escape(ev.turn_opp_move_name) if ev.turn_opp_move_name else f"#{ev.turn_opp_action}"
+            opp = name + (L("（ガード）", " (blocked)") if ev.turn_result == "blocked" else L("（被弾）", " (hit you)"))
+        tip = L(f"発生 {ev.turn_window}F 以下で届く技なら、相手の最速技（{ev.turn_opp_startup}F）より先に当たる ／ 候補 {ev.turn_option_count} 技",
+                f"A move with startup ≤ {ev.turn_window}F that reaches beats the opponent's fastest move ({ev.turn_opp_startup}F) / {ev.turn_option_count} options")
+        rows.append(
+            f"<tr class=t_{ev.turn_outcome}>{_jump_cell(ev)}"
+            f"<td>R{ev.round + 1}</td><td>{timer}</td>"
+            f"<td>{_fmt_move(ev)}{L(' <span class=meta>（出し直し）</span>', ' <span class=meta>(re-press)</span>') if ev.gap_link else ''}</td>"
+            f"<td class=adv>{_fmt_adv(ev)}</td>"
+            f"<td>{'-' if ev.distance is None else f'{ev.distance:.2f}'}</td>"
+            f"<td>{(TURN_JA if LANG == 'ja' else TURN_EN).get(ev.turn_outcome, ev.turn_outcome)}</td>"
+            f"<td title='{html.escape(tip, quote=True)}'>{html.escape(ev.turn_best or '-')}</td>"
+            f"<td>{did}</td><td>{opp}</td><td>{html.escape(ev.turn_note or '')}</td></tr>"
+        )
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>相手の技</th><th>フレーム</th><th>距離</th>"
+             "<th>結果</th><th>先に当たる技</th><th>あなたの行動</th><th>相手の次の技</th><th>備考</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Opponent's move</th><th>Frames</th><th>Distance</th>"
+             "<th>Result</th><th>Move that wins</th><th>What you did</th><th>Opponent's next move</th><th>Notes</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _fmt_blocked(ev) -> str:
+    if ev.blocked_move_name:
+        return f"{html.escape(ev.blocked_move_name)} <span class=meta>#{ev.blocked_action}</span>"
+    return f"#{ev.blocked_action}" if ev.blocked_action is not None else "-"
+
+
+def mash_rows_of(events) -> list:
+    """不利なのに暴れた場面の一覧に出すもの。潰された場面のうち、連携の隙間の表に「暴れ負け・暴れて潰された」として出ているものは重ねない。"""
+    return [e for e in events if e.mash_outcome == "lucky"
+            or (e.mash_outcome == "crushed" and e.gap_outcome not in ("crushed", "trap_crushed"))]
+
+
+def _mash_rows(events) -> str:
+    rows = []
+    for ev in events:
+        timer = ev.round_timer if ev.round_timer is not None else "-"
+        mine = ev.turn_press_name or (f"#{ev.turn_press_action}" if ev.turn_press_action is not None else L("技", "Attack"))
+        did = html.escape(mine) + L(f"（{ev.turn_press_delay}F後）", f" ({ev.turn_press_delay}F after)")
+        opp = "-"
+        if ev.turn_result in ("got_hit", "trade") and (ev.turn_opp_move_name or ev.turn_opp_action is not None):
+            opp = (html.escape(ev.turn_opp_move_name) if ev.turn_opp_move_name else f"#{ev.turn_opp_action}") + L("（被弾）", " (hit you)")
+        tip = L(f"相手が動けるようになってすぐ出せば、発生 {ev.mash_window}F 以下で届く技があなたの技より先に当たる",
+                f"If the opponent pressed as soon as they could act, a move with startup ≤ {ev.mash_window}F that reaches beats yours")
+        rows.append(
+            f"<tr class=m_{ev.mash_outcome}>{_jump_cell(ev)}"
+            f"<td>R{ev.round + 1}</td><td>{timer}</td>"
+            f"<td>{_fmt_blocked(ev)}</td><td class=adv>{_fmt_adv(ev)}</td>"
+            f"<td>{'-' if ev.distance is None else f'{ev.distance:.2f}'}</td>"
+            f"<td>{(MASH_JA if LANG == 'ja' else MASH_EN).get(ev.mash_outcome, ev.mash_outcome)}</td>"
+            f"<td title='{html.escape(tip, quote=True)}'>{html.escape(ev.mash_beater or '-')}</td>"
+            f"<td>{did}</td><td>{opp}</td><td>{html.escape(ev.mash_note or '')}</td></tr>"
+        )
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>最後にガードした技</th><th>フレーム</th><th>距離</th>"
+             "<th>結果</th><th>先に当たる相手の技</th><th>あなたの行動</th><th>相手の次の技</th><th>備考</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Last move you blocked</th><th>Frames</th><th>Distance</th>"
+             "<th>Result</th><th>Opponent's move that wins</th><th>What you did</th><th>Opponent's next move</th><th>Notes</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _name_id(name, aid) -> str:
+    if name:
+        return f"{html.escape(name)} <span class=meta>#{aid}</span>"
+    return f"#{aid}" if aid is not None else "-"
+
+
+def _attack_rows(events) -> str:
+    rows = []
+    for ev in events:
+        timer = ev.round_timer if ev.round_timer is not None else "-"
+        mine = _name_id(ev.blocked_move_name, ev.blocked_action)
+        if ev.atk_outcome == "interrupted":
+            nxt = _name_id(ev.next_move_name, ev.next_action)
+            mine += " → " + "".join(f"{html.escape(v)} → " for v in ev.via_move_names) + nxt
+            opp, frames = _name_id(ev.punisher_move_name, ev.punisher_action), "-"
+            note = L("キャンセルで続けた連携の途中で割り込まれた", "Interrupted during your cancelled string")
+        elif ev.atk_outcome == "punished":
+            opp = _name_id(ev.punisher_move_name, ev.punisher_action)
+            frames = L(f"自分 {-ev.advantage:+d}F", f"You {-ev.advantage:+d}F") if ev.advantage is not None else "-"
+            if ev.advantage_source == "estimated" and ev.advantage is not None:
+                frames += L("<span class=meta>（推定）</span>", " <span class=meta>(est.)</span>")
+            note = L("ガードされると確反がある技", "Punishable on block")
+        else:
+            press = _name_id(ev.atk_press_name, ev.atk_press_action)
+            mine += f" → {press}" + L(f" <span class=meta>（{ev.atk_press_delay}F後）</span>", f" <span class=meta>({ev.atk_press_delay}F after)</span>")
+            opp = _name_id(ev.turn_press_name, ev.turn_press_action)
+            frames = L(f"自分 {-ev.advantage:+d}F", f"You {-ev.advantage:+d}F")
+            if ev.atk_outcome == "minus_press":
+                note = L("不利なのに技を出して、相手の技に負けた", "You pressed while minus and the opponent's move won")
+            else:
+                note = L("有利（五分）でも、出し直した技が相手の技に負けた（隙間が空いた・届かなかった）",
+                         "Even though you weren't minus, your follow-up lost to the opponent's move (gap, or it didn't reach)")
+            if ev.turn_result == "trade":
+                note += L("（相打ち）", " (trade)")
+        dmg = L(f"{ev.atk_damage or '?'}", f"{ev.atk_damage or '?'}") + \
+            (L("（パニッシュカウンター）", " (Punish Counter)") if ev.atk_counter else "")
+        rows.append(
+            f"<tr class=a_{ev.atk_outcome}>{_jump_cell(ev, attack_st(ev))}"
+            f"<td>R{ev.round + 1}</td><td>{timer}</td>"
+            f"<td>{(ATTACK_JA if LANG == 'ja' else ATTACK_EN).get(ev.atk_outcome, ev.atk_outcome)}</td>"
+            f"<td>{mine}</td><td class=adv>{frames}</td>"
+            f"<td>{'-' if ev.distance is None else f'{ev.distance:.2f}'}</td>"
+            f"<td>{opp}</td><td class=adv>{html.escape(dmg)}</td><td>{html.escape(note)}</td></tr>"
+        )
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>種類</th><th>あなたの技</th><th>フレーム</th><th>距離</th>"
+             "<th>被弾した相手の技</th><th>ダメージ</th><th>備考</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Type</th><th>Your moves</th><th>Frames</th><th>Distance</th>"
+             "<th>Opponent's move that hit you</th><th>Damage</th><th>Notes</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _attack_section(sr) -> str:
+    evs = sr.attack_events
+    sm = attack_summary(evs)
+    out = [L(f"<h2>{html.escape(sr.name)}（{html.escape(sr.char)}）の攻め</h2>",
+             f"<h2>{html.escape(sr.name)} ({html.escape(sr.char)}) on offense</h2>"),
+           "<div class=cards>"
+           f"<div class='card attack'><b>{sm['total']}</b>{L('攻めで被弾', 'Got hit on offense')}</div>"
+           f"<div class='card attack'><b>{sm['damage']}</b>{L('失った体力', 'Damage taken')}</div>"
+           f"<div class=card><b>{sm['punished']}</b>{L('確反を取られた', 'Got punished')}</div>"
+           f"<div class=card><b>{sm['interrupted'] + sm['slow_followup']}</b>{L('甘い連携', 'Loose strings')}</div>"
+           f"<div class=card><b>{sm['minus_press']}</b>{L('不利で技を振った', 'Pressed while minus')}</div></div>"]
+    if evs:
+        out.append(L("<p class=meta>自分の技をガードさせたあと、自分が被弾した場面です（ダメージの大きい順）。</p>",
+                     "<p class=meta>Moments where you got hit after the opponent blocked your attack (largest damage first).</p>"))
+        out.append(_attack_rows(sorted(evs, key=lambda e: (-(e.atk_damage or 0), e.round, e.stage_timer))))
+    else:
+        out.append(L("<p class=meta>攻めのあとに被弾した場面はありませんでした。</p>",
+                     "<p class=meta>You didn't get hit after your attacks were blocked.</p>"))
+    return "".join(out)
+
+
+def _mash_summary_table(groups) -> str:
+    rows = []
+    for g in groups:
+        name = f"{html.escape(g['name'])} <span class=meta>#{g['action']}</span>" if g["name"] else \
+            (f"#{g['action']}" if g["action"] is not None else "-")
+        lo, hi = -max(g["advs"]), -min(g["advs"])   # 相手から見た有利F
+        adv = L(f"相手 {lo:+d}F", f"Opp {lo:+d}F") if lo == hi else L(f"相手 {lo:+d}〜{hi:+d}F", f"Opp {lo:+d} to {hi:+d}F")
+        cls = " class=m_lucky" if g["crushed"] + g["lucky"] else ""
+        rows.append(f"<tr{cls}><td>{name}</td><td class=adv>{adv}</td><td>{g['n']}</td>"
+                    f"<td><b>{g['crushed'] + g['lucky']}</b></td><td>{g['crushed']}</td><td>{g['lucky']}</td></tr>")
+    head = L("<tr><th>相手の技</th><th>ガード後</th><th>不利で終わった回数</th><th>暴れた</th><th>うち潰された</th><th>うち結果オーライ</th></tr>",
+             "<tr><th>Opponent's move</th><th>After block</th><th>Times it left you minus</th><th>You mashed</th><th>Got beaten</th><th>Got away with it</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def render_html(result: dict) -> str:
+    global _LIVE_REPORT, _VIDEO
+    rep: Replay = result["replay"]
+    info = rep.info
+    live = is_live_capture(info)
+    _LIVE_REPORT = live
+    _VIDEO = result.get("video")
+    chars = ",".join(str(int(c)) for c in (rep.char_id(0), rep.char_id(1)) if c is not None) if live or not _jump_replay_id(info) else ""
+    rid = html.escape(str(info.get('replay_id') or ''))
+    parts = [f"<!doctype html><html lang={LANG}><meta charset=utf-8><title>{APP_NAME} {rid}</title><style>{CSS}</style>"
+             f"<body data-replay='{html.escape(_jump_replay_id(info), quote=True)}' data-chars='{chars}'"
+             f" data-video='{html.escape(_VIDEO['src'], quote=True) if _VIDEO else ''}'>"
+             f"<a class=back href='/'>{L('← レポート一覧に戻る', '← Back to report list')}</a>"]
+    sep = L(" ／ ", " / ")
+    parts.append(f"<h1>{APP_NAME}{L(' <span class=meta>確反見逃しチェック</span>', '')}</h1><div class=meta>{html.escape(rep.name(0))} vs {html.escape(rep.name(1))}"
+                 f"{sep}{L('オンライン対戦中に記録', 'Recorded live (online match)') if live else L('リプレイID', 'Replay ID') + ' ' + html.escape(str(info.get('replay_id') or '-'))}{sep}{L('保存', 'Saved')} {html.escape(str(info.get('saved_at') or '-'))}"
+                 f"{sep}{result['frame_count']} {L('フレーム', 'frames')}</div>")
+    if live:
+        parts.append("<div class=warn>" + L(
+            "オンライン対戦中に記録したデータです。▶（場面へ移動）は、対戦履歴でこの試合のリプレイを開いてから押してください"
+            "（キャラが違うリプレイでは移動しません。同じキャラ同士の別の試合は見分けられないので注意してください）。"
+            "対戦中は両プレイヤーの名前が取れないため、両方を解析しています。"
+            "通信の巻き戻し（ロールバック）で数フレームずれることがあり、リプレイで記録したときと結果が少し変わる場合があります。",
+            "Recorded live during an online match. To use ▶ (jump to the moment), open this match's replay from the Battle Log first "
+            "(it won't jump if the characters differ, but it can't tell apart another match with the same characters). "
+            "Player names aren't available during the match, so both players are analyzed. "
+            "Rollback can shift a few frames, so results may differ slightly from a replay recording.") + "</div>")
+    if result.get("names_unknown"):
+        parts.append("<div class=warn>" + L(
+            "このリプレイでは、どちらがどのプレイヤーか確認できなかったため（対戦直後の結果画面から再生したときなど）、両プレイヤーを解析しています。"
+            "バトルログからリプレイを開いて再生すると、自分の側だけを解析します。",
+            "Couldn't confirm which player is which in this replay (e.g. played from the post-match result screen), so both players are analyzed. "
+            "Play the replay from the Battle Log to analyze only your side.") + "</div>")
+    if result["gap_ratio"] > 0.02 and live:
+        parts.append("<div class=warn>⚠ " + L(f"フレームの取りこぼしが {result['gap_ratio']:.0%} あります（通信の遅れや処理落ち）。正確に見たい試合は、リプレイを再生して記録し直してください。",
+                                              f"{result['gap_ratio']:.0%} of frames were dropped (lag or slowdown). For an exact result, play the replay and record it again.") + "</div>")
+    elif result["gap_ratio"] > 0.02:
+        parts.append("<div class=warn>⚠ " + L(f"フレームの取りこぼしが {result['gap_ratio']:.0%} あります。リプレイは等速で再生してください（早送りだと精度が落ちます）。",
+                                              f"{result['gap_ratio']:.0%} of frames were dropped. Play replays at normal speed (fast-forward lowers accuracy).") + "</div>")
+    if not result.get("has_boxes"):
+        parts.append("<div class=warn>⚠ " + L("当たり判定のデータが無いため、距離は技の種類ごとの目安で判定しています（古いスクリプトで記録したデータか、読み取りに失敗しています）。"
+                                              "「見逃し」の中に実際は届かない場面が含まれることがあります。",
+                                              "No hitbox data, so distances are judged with rough per-move-type estimates (captured with an old script, or reading failed). "
+                                              "Some \"Missed\" rows may not actually have reached.") + "</div>")
+    if not result["act_st_known"]:
+        parts.append("<div class=warn>⚠ " + L("行動状態の名前（act_st）が取得できなかったため、硬直の判定精度が落ちています。",
+                                              "Action state names (act_st) were not captured, so recovery detection is less accurate.") + "</div>")
+
+    for sr in result["sides"]:
+        evs = sr.events
+        missed = [e for e in evs if e.outcome == "missed"]
+        punished = [e for e in evs if e.outcome == "punished"]
+        unverified = [e for e in evs if e.outcome == "unverified"]
+        gap_evs = [e for e in evs if e.gap_outcome]
+        gap_focus = [e for e in gap_evs if e.gap_outcome in ("interruptible", "crushed", "trap_crushed", "unverified", "interrupted")]
+        interruptible = [e for e in gap_evs if e.gap_outcome in ("interruptible", "crushed", "interrupted")]
+        min_adv = result.get("turn_min_advantage", TURN_MIN_ADVANTAGE)
+        turn_evs = [e for e in evs if e.turn_outcome]
+        turn_shown = turn_focus(turn_evs, min_adv)
+        turn_could = [e for e in turn_shown if e.turn_outcome in ("missed", "lost")]
+        turn_taken = [e for e in turn_evs if e.turn_outcome == "taken"]
+        mashed = [e for e in evs if e.mash_outcome]
+        chances = len(missed) + len(punished)
+        parts.append(L(f"<h2>{html.escape(sr.name)}（{html.escape(sr.char)}）のガード後</h2>",
+                       f"<h2>{html.escape(sr.name)} ({html.escape(sr.char)}) after blocking</h2>"))
+        rate = f"{len(punished) / chances:.0%}" if chances else "-"
+        parts.append("<div class=cards>"
+                     f"<div class='card missed'><b>{len(missed)}</b>{L('見逃し', 'Missed')}</div>"
+                     f"<div class='card punished'><b>{len(punished)}</b>{L('反撃成功', 'Punished')}</div>"
+                     + (f"<div class='card unverified'><b>{len(unverified)}</b>{L('要確認', 'Needs check')}</div>" if unverified else "") +
+                     f"<div class=card><b>{rate}</b>{L('確反成功率', 'Punish rate')}</div>"
+                     f"<div class='card interruptible'><b>{len(interruptible)}</b>{L('割り込めた連携', 'Interruptible gaps')}</div>"
+                     f"<div class='card turn'><b>{len(turn_could)}</b>{L('打ち返せた', 'Could take turn')}</div>"
+                     f"<div class=card><b>{len(turn_taken)}</b>{L('打ち返し成功', 'Took your turn')}</div>"
+                     f"<div class='card mash'><b>{len(mashed)}</b>{L('不利で暴れた', 'Mashed while minus')}</div>"
+                     f"<div class=card><b>{len(evs)}</b>{L('ガード回数', 'Blocks')}</div></div>")
+        focus = sorted(missed + punished + unverified, key=lambda e: (e.round, e.stage_timer))
+        if focus:
+            parts.append(_event_rows(focus))
+        else:
+            parts.append(L("<p class=meta>確反ポイントは見つかりませんでした。</p>", "<p class=meta>No punish opportunities found.</p>"))
+        parts.append(L("<h3>相手の連携の隙間</h3>", "<h3>Gaps in the opponent's pressure</h3>"))
+        if gap_focus:
+            parts.append(_gap_rows(sorted(gap_focus, key=lambda e: (e.round, e.stage_timer))))
+        else:
+            parts.append(L("<p class=meta>割り込めた隙間・暴れて潰された場面はありませんでした。</p>",
+                           "<p class=meta>No interruptible gaps or mashed-into-trap moments.</p>"))
+        if gap_evs:
+            parts.append(L(f"<details><summary>連携の隙間すべて（{len(gap_evs)}件・フレームトラップを含む）</summary>",
+                           f"<details><summary>All pressure gaps ({len(gap_evs)}, including frame traps)</summary>")
+                         + f"{_gap_rows(sorted(gap_evs, key=lambda e: (e.round, e.stage_timer)))}</details>")
+        parts.append(L(f"<h3>打ち返し（相手の連携が不利で終わったあと）</h3>",
+                       f"<h3>Taking your turn (after the opponent's string ends minus)</h3>"))
+        if turn_shown:
+            parts.append(_turn_rows(sorted(turn_shown, key=lambda e: (e.round, e.stage_timer))))
+        else:
+            parts.append(L("<p class=meta>打ち返せたのに打ち返さなかった場面・打ち返して負けた場面はありませんでした。</p>",
+                           "<p class=meta>No missed or lost chances to take your turn.</p>"))
+        if turn_evs:
+            parts.append(L(f"<details><summary>打ち返しの場面すべて（{len(turn_evs)}件・成功を含む）</summary>",
+                           f"<details><summary>All turn-taking moments ({len(turn_evs)}, including successes)</summary>")
+                         + f"{_turn_rows(sorted(turn_evs, key=lambda e: (e.round, e.stage_timer)))}</details>")
+        parts.append(L("<h3>不利なのに暴れた（相手の番で技を出した）</h3>", "<h3>Mashing while minus (pressing on the opponent's turn)</h3>"))
+        groups = mash_summary(evs)
+        if groups:
+            parts.append(L("<p class=meta>相手の技ごとの集計（ガードされても相手が有利な技です。覚えておくと暴れずに済みます）</p>",
+                           "<p class=meta>By opponent move (these moves leave the opponent plus even when blocked; remember them and stop mashing)</p>")
+                         + _mash_summary_table(groups))
+            mrows = mash_rows_of(mashed)
+            if mrows:
+                parts.append(_mash_rows(sorted(mrows, key=lambda e: (e.round, e.stage_timer))))
+        else:
+            parts.append(L("<p class=meta>不利なのに暴れた場面はありませんでした。</p>", "<p class=meta>No mashing while minus.</p>"))
+        all_groups = mash_summary(evs, include_zero=True)
+        if all_groups:
+            parts.append(L(f"<details><summary>相手有利で終わった技すべて（{len(all_groups)}技・暴れなかった技も含む）</summary>",
+                           f"<details><summary>All moves that left you minus ({len(all_groups)}, including ones you didn't mash after)</summary>")
+                         + _mash_summary_table(all_groups) + "</details>")
+        parts.append(L(f"<details><summary>すべてのガード（{len(evs)}件・判定確認用）</summary>",
+                       f"<details><summary>All blocks ({len(evs)}, for checking)</summary>") + f"{_event_rows(evs)}</details>")
+        if sr.options or sr.learned:
+            parts.append(_options_table(sr))
+        if sr.hit_table:
+            rows = "".join(
+                f"<tr><td>#{aid}</td><td>{html.escape(r['name'] or '')}</td><td>{r['count']}</td>"
+                f"<td>{r['max_distance']:.2f}</td><td>{'-' if r['min_action_frame'] is None else r['min_action_frame']}</td></tr>"
+                for aid, r in sorted(sr.hit_table.items(), key=lambda kv: -kv[1]["count"])
+            )
+            parts.append(L("<details><summary>あなたの技が当たった距離（punish_config.json の reach_overrides 調整用）</summary>"
+                           "<table><tr><th>ID</th><th>技名</th><th>回数</th><th>最大距離</th><th>接触時の最小フレーム(発生の目安)</th></tr>",
+                           "<details><summary>Distances your moves connected at (for reach_overrides in punish_config.json)</summary>"
+                           "<table><tr><th>ID</th><th>Move</th><th>Count</th><th>Max distance</th><th>Min frame at contact (≈startup)</th></tr>")
+                         + f"{rows}</table></details>")
+        parts.append(_attack_section(sr))
+    parts.append(L("<p class=meta>フレーム = ガードを解いた瞬間に相手があと何F動けないか。距離は両者の中心間（2.0 ≒ トレモの1マス）。"
+                 "要確認 = 実測済みの技では届かないが、まだ実測していない技なら届いたかもしれない場面。"
+                 "隙間 = 相手が攻撃を続けたまま、ガード硬直が明けてから次の攻撃が当たるまでのF数（このリプレイで実際に出たタイミング）。"
+                 "発生がこれ以下で届く技なら割り込めます。出し直し = キャンセルではなく、相手が一度動ける状態に戻ってから次の技を出した連携（小P刻み→中足など。隙間10Fまで）。"
+                 "フレームトラップ = 隙間はあるが間に合う技がない（ガードが正解）。"
+                 "打ち返し = 相手の連携が終わって自分が有利（確反は無い）なとき、相手の最速の通常技より先に当たって届く技を出せたか。"
+                 "有利 a F・相手の最速技 o F なら、発生 a + o − 1 F 以下の技が先に当たります（相手の無敵技・パリィ・バックステップには負けることがあります）。"
+                 "自分が有利なのに相手が技を出し直してきた場面も、隙間ではなく打ち返しの表に出します。"
+                 "不利なのに暴れた = 相手の連携が相手有利（または五分）で終わったのに、ガード硬直が明けてから 6F（既定）以内に技を出した場面。"
+                 "相手が動けるようになってすぐ最速の技を出していたら先に当たっていたものを数えます（届かない距離・五分での相打ちは数えません）。"
+                 "潰された場面のうち連携の隙間の表に出ているものは、一覧には重ねず集計にだけ含めます。"
+                 "SA は無敵のものが多いので数えません。昇龍拳などの無敵技での切り返しは正しい選択の場合があります。"
+                 "攻め = 自分の技をガードさせたあとに被弾した場面。確反を取られた（ガードされると確反がある技）・"
+                 "連携に割り込まれた（キャンセルで続けた連携の隙間）・出し直しが間に合わなかった（有利・五分から 10F（既定）以内に出し直した技が負けた）・"
+                 "不利で技を振った（自分が不利なのに 6F（既定）以内に技を出して負けた）。フレームは自分から見た有利F、ダメージはそのコンボで受けたダメージです。"
+                 "被弾しなかった場面は出しません。相手の無敵技で割り込まれた場面も含みます。"
+                 "▶ を押すと、再生中のSF6のリプレイがその場面の少し手前へ移動します（watch で開いたときだけ）。</p>",
+                 "<p class=meta>Frames = how many frames the opponent still can't act when your blockstun ends. Distance is center-to-center "
+                 "(2.0 ≈ one Training Mode grid square). Needs check = your measured moves don't reach, but a move you haven't measured yet might have. "
+                 "Gap = frames from the end of your blockstun until the opponent's next attack connects (as it happened in this replay); a move with "
+                 "startup up to that which reaches would have interrupted. Re-press = the opponent recovered and pressed the next move instead of "
+                 "cancelling (e.g. jab, jab → crouching MK; gaps up to 10F). Frame trap = there is a gap but no move is fast enough (blocking is correct). "
+                 "Taking your turn = after the opponent's string ends and you are plus (but have no punish), whether you pressed a move that reaches and "
+                 "beats the opponent's fastest normal. At +a with the opponent's fastest move at o F, moves with startup ≤ a + o − 1 win "
+                 "(invincible moves, parries and backdashes can still beat them). Re-pressed strings while you are plus appear here instead of in the gaps table. "
+                 "Mashing while minus = the opponent's string ended with them plus (or even) and you pressed within 6F (default) after blockstun. Counted only when "
+                 "the opponent's fastest move, pressed as soon as they could act, would have hit first (out of range and trades at even are not counted). "
+                 "Moments already shown in the gaps table are counted in the summary but not listed again. Supers are not counted (many are invincible); "
+                 "reversals with invincible moves such as Shoryuken can be the right choice. "
+                 "Offense = moments where you got hit after the opponent blocked your attack: Got punished (the move is punishable on block), "
+                 "String interrupted (a gap in a cancelled string), Follow-up too slow (you were plus or even and re-pressed within 10F (default), but lost), "
+                 "Pressed while minus (you were minus and pressed within 6F (default), and lost). Frames are from your side; damage is the combo you took. "
+                 "Moments where you didn't get hit are not listed. Interrupts with invincible moves are included. "
+                 "Press ▶ to jump the replay running in SF6 to just before that moment (only in reports opened through the watcher).</p>")
+                 + f"<p class=meta>{APP_NAME} v{__version__}</p>")
+    parts.append(_jump_js())
+    if _VIDEO:
+        parts.append(_video_player_html(_VIDEO))
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# 動画（watch が ffmpeg で画面を録画し、レポートの 🎬 で場面を再生する）
+#   記録スクリプトが sf6punish_video.json に試合の始まり・終わりを書く → ここで ffmpeg を起動・停止する。
+#   ffmpeg が出す「録画の最初のフレームの時刻」と、記録の各フレームの時刻（wall_ms）を突き合わせて、
+#   レポートの各場面が動画の何秒目かを決める。
+# ---------------------------------------------------------------------------
+
+VIDEO_STATE_FILE = "sf6punish_video.json"
+VIDEO_SESSION = re.compile(r"^[0-9A-Za-z_]{1,48}$")
+VIDEO_FILE_NAME = re.compile(r"^[0-9A-Za-z_]{1,48}\.mp4$")
+VIDEO_DEFAULTS = {
+    "enabled": False,          # 録画する
+    "ffmpeg": "",              # ffmpeg.exe の場所（空なら tools/ffmpeg.exe → PATH の順に探す）
+    "capture": "window",       # window = SF6 のウィンドウだけ（ffmpeg 8 以降。使えなければモニター全体）/ monitor = モニター全体
+    "window_exe": "StreetFighter6",  # 録画するウィンドウの実行ファイル名（先頭一致・大文字小文字を区別しない）
+    "monitor": 0,              # モニター全体を録画するときのモニターの番号（0 = メイン）
+    "clips": True,             # true = 解析した場面の前後だけ残す（試合全体の動画は消す）/ false = 試合全体を残す
+    "fps": 60,
+    "quality": 28,             # 小さいほど高画質・大きいファイル（目安 20〜32）
+    "encoder": "auto",         # auto / nvenc / amf / qsv / x264
+    "sources": ["replay", "online"],  # 録画する試合（replay = リプレイ再生, online = オンライン対戦（Live 版）, offline = CPU戦・トレモなど）
+    "keep": 30,                # 残す動画の数（古いものから消す。0 = 消さない）
+    "max_minutes": 15,         # 1試合の録画の上限（分）
+    "offset_ms": 50,           # 画面に出るまでの遅れの補正（ミリ秒）
+    "lead_seconds": 1.5,       # 🎬 で場面の何秒前から再生するか
+    "after_seconds": 2.5,      # 場面の何秒後まで再生するか
+}
+
+
+def video_config(cfg: dict) -> dict:
+    v = dict(VIDEO_DEFAULTS)
+    user = cfg.get("video")
+    if isinstance(user, dict):
+        v.update({k: val for k, val in user.items() if not k.startswith("_")})
+    return v
+
+
+def video_dir_of(report_dir: str) -> str:
+    return os.path.join(report_dir, "videos")
+
+
+def load_video_meta(video_dir: str, session) -> dict | None:
+    if not isinstance(session, str) or not VIDEO_SESSION.match(session):
+        return None
+    try:
+        with open(os.path.join(video_dir, session + ".json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None
+    start = meta.get("start") if isinstance(meta, dict) else None
+    if isinstance(start, bool) or not isinstance(start, (int, float)) or not VIDEO_FILE_NAME.match(str(meta.get("file") or "")):
+        return None
+    return meta
+
+
+def _valid_clips(meta: dict) -> list | None:
+    clips = meta.get("clips")
+    if not isinstance(clips, list):
+        return None
+    out = []
+    for c in clips:
+        if (isinstance(c, dict) and VIDEO_FILE_NAME.match(str(c.get("file") or ""))
+                and all(isinstance(c.get(k), (int, float)) and not isinstance(c.get(k), bool) for k in ("start", "end"))):
+            out.append({"file": c["file"], "start": float(c["start"]), "end": float(c["end"])})
+    return out
+
+
+def video_times(rep: Replay, meta: dict, vcfg: dict) -> dict:
+    """各フレーム（ラウンド, stage_timer）が、試合全体の録画の何秒目か。"""
+    shift = float(vcfg.get("offset_ms") or 0) / 1000.0 - float(meta["start"])
+    times = {}
+    for f in rep.frames:
+        if f.wall is not None:
+            times.setdefault((f.round, f.stage_timer), f.wall + shift)
+    return times
+
+
+def video_for_report(rep: Replay, video_dir: str, cfg: dict) -> dict | None:
+    """このレポートの試合の動画と、各フレームが動画の何秒目か。動画が無ければ None。
+    場面だけ切り出してあれば clips（試合全体の録画での開始・終了の秒）から、その場面を含むものを使う。"""
+    meta = load_video_meta(video_dir, rep.info.get("video_session"))
+    if meta is None:
+        return None
+    vcfg = video_config(cfg)
+    times = video_times(rep, meta, vcfg)
+    clips = _valid_clips(meta)
+    full = meta["file"] if os.path.isfile(os.path.join(video_dir, meta["file"])) or clips is None else None
+    if not times or (not clips and not full):
+        return None
+    return {"src": "videos/" + meta["file"], "full": full, "clips": clips or [], "times": times,
+            "lead": float(vcfg.get("lead_seconds", 1.5)), "after": float(vcfg.get("after_seconds", 2.5)),
+            "fps": int(vcfg.get("fps") or 60)}
+
+
+def video_target(video: dict, t: float):
+    """試合全体の録画の t 秒目を再生するファイルと、そのファイルでの秒。無ければ None。"""
+    best = None
+    for c in video["clips"]:
+        if c["start"] <= t <= c["end"]:
+            room = min(t - c["start"], c["end"] - t)
+            if best is None or room > best[0]:
+                best = (room, c)
+    if best:
+        return "videos/" + best[1]["file"], t - best[1]["start"]
+    if video.get("full"):
+        return "videos/" + video["full"], t
+    return None
+
+
+def video_focus_keys(result: dict) -> set:
+    """動画を残す場面（レポートの表に出る場面。「すべてのガード」だけに出る場面は含めない）。"""
+    keys = set()
+    for sr in result["sides"]:
+        for e in sr.events:
+            if e.outcome in ("missed", "punished", "unverified") or e.gap_outcome or e.turn_outcome or e.mash_outcome:
+                keys.add((e.round, e.stage_timer))
+        for e in getattr(sr, "attack_events", ()):
+            keys.add((e.round, attack_st(e)))
+    return keys
+
+
+def clip_ranges(times: list, lead: float, after: float) -> list:
+    """場面の時刻（秒）から、残す範囲 [(始め, 終わり)] を作る。キーフレーム（0.5秒ごと）の分だけ余裕を持たせ、近いものはつなげる。"""
+    spans = sorted((max(0.0, t - lead - 0.7), t + after + 0.6) for t in times if t >= 0)
+    merged = []
+    for a, b in spans:
+        if merged and a - merged[-1][1] < 1.5:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def cut_clips(ffmpeg: str, video_dir: str, session: str, ranges: list) -> list | None:
+    """試合全体の録画（session.mp4）から ranges の部分だけを、再エンコードせずに切り出す。
+    ffmpeg の segment で範囲の境目ごとに分割し（キーフレームで切れる。実際の境目は一覧ファイルに出る）、範囲内の部分だけ残す。"""
+    full = os.path.join(video_dir, session + ".mp4")
+    if not ranges or not os.path.isfile(full):
+        return [] if os.path.isfile(full) else None
+    cuts = sorted({round(x, 3) for a, b in ranges for x in (a, b) if x > 0.05})
+    listing = os.path.join(video_dir, session + "_parts.csv")
+    pattern = os.path.join(video_dir, session + "_p%03d.mp4")
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", full, "-map", "0", "-c", "copy",
+           "-f", "segment", "-segment_times", ",".join(f"{x:.3f}" for x in cuts), "-reset_timestamps", "1",
+           "-segment_format", "mp4", "-segment_format_options", "movflags=+faststart",
+           "-segment_list", listing, "-segment_list_type", "csv", pattern]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, creationflags=_popen_flags())
+        lines = open(listing, encoding="utf-8").read().splitlines() if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        lines = None
+    parts = []
+    for line in lines or []:
+        bits = line.rsplit(",", 2)
+        if len(bits) == 3:
+            try:
+                parts.append((os.path.basename(bits[0]), float(bits[1]), float(bits[2])))
+            except ValueError:
+                pass
+    clips = []
+    for name, a, b in parts:
+        path = os.path.join(video_dir, name)
+        mid = (a + b) / 2
+        if lines is not None and any(ra <= mid <= rb for ra, rb in ranges):
+            new = f"{session}_c{len(clips) + 1:02d}.mp4"
+            os.replace(path, os.path.join(video_dir, new))
+            clips.append({"file": new, "start": a, "end": b})
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    try:
+        os.remove(listing)
+    except OSError:
+        pass
+    return clips if lines is not None else None
+
+
+def prepare_video(result: dict, video_dir: str, cfg: dict) -> dict | None:
+    """レポートを作るときに呼ぶ。録画が仕上がっていて、まだ切り出していなければ場面の前後だけ残す。"""
+    rep: Replay = result["replay"]
+    session = rep.info.get("video_session")
+    meta = load_video_meta(video_dir, session)
+    vcfg = video_config(cfg)
+    if meta and vcfg.get("clips") and meta.get("status") == "ready" and meta.get("clips") is None:
+        ffmpeg = find_ffmpeg(vcfg)
+        times = video_times(rep, meta, vcfg)
+        wanted = [times[k] for k in video_focus_keys(result) if k in times]
+        ranges = clip_ranges(wanted, float(vcfg.get("lead_seconds", 1.5)), float(vcfg.get("after_seconds", 2.5)))
+        clips = cut_clips(ffmpeg, video_dir, session, ranges) if ffmpeg else None
+        if clips is not None:
+            meta["clips"] = clips
+            path = os.path.join(video_dir, session + ".json")
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False)
+            os.replace(path + ".tmp", path)
+            try:
+                os.remove(os.path.join(video_dir, meta["file"]))  # 試合全体の録画は消す
+            except OSError:
+                pass
+    return video_for_report(rep, video_dir, cfg)
+
+
+VIDEO_SESSION_IN_CAPTURE = re.compile(r'"video_session"\s*:\s*"([0-9A-Za-z_]{1,48})"')
+
+
+def wait_video_ready(video_dir: str, capture_path: str, timeout: float = 60.0) -> None:
+    """記録に対応する録画が仕上がる（mp4 への変換が終わる）まで待つ。録画が無ければすぐ戻る。"""
+    try:
+        with open(capture_path, encoding="utf-8", errors="replace") as f:
+            m = VIDEO_SESSION_IN_CAPTURE.search(f.read())
+    except OSError:
+        return
+    if not m:
+        return
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with open(os.path.join(video_dir, m.group(1) + ".json"), encoding="utf-8") as f:
+                status = json.load(f).get("status")
+        except (OSError, ValueError, AttributeError):
+            return
+        if status not in ("recording", "processing"):
+            return
+        time.sleep(0.5)
+
+
+_VIDEO: dict | None = None  # 描画中のレポートの動画（video_for_report の戻り値）
+
+
+def _video_button(ev, st: int | None = None) -> str:
+    if not _VIDEO:
+        return ""
+    t = _VIDEO["times"].get((ev.round, ev.stage_timer if st is None else st))
+    target = video_target(_VIDEO, t) if t is not None and t >= 0 else None
+    if target is None:
+        return ""
+    src, local = target
+    return (f"<button class=vid title='{L('録画でこの場面を再生', 'Play this moment from the recording')}' "
+            f"data-src='{html.escape(src, quote=True)}' data-vt={local:.3f}>🎬</button>")
+
+
+VIDEO_CSS = """
+button.vid{background:#4a2b5e;color:#fff;border:0;border-radius:4px;padding:2px 6px;cursor:pointer;margin-left:4px}
+button.vid:hover{background:#6a3d86}
+#vmodal{position:fixed;inset:0;background:rgba(0,0,0,.78);display:none;align-items:center;justify-content:center;z-index:50}
+#vmodal.open{display:flex}
+#vmodal .vbox{background:#171a21;border:1px solid #334;border-radius:10px;padding:12px;width:min(1280px,96vw)}
+#vmodal .vhead{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px;font-size:14px}
+#vmodal video{width:100%;max-height:72vh;background:#000;border-radius:6px;display:block}
+#vmodal .vbar{position:relative;height:8px;background:#2a2f3a;border-radius:4px;margin:8px 0;cursor:pointer}
+#vmodal .vbar i{position:absolute;top:0;bottom:0;left:0;background:#3a6491;border-radius:4px}
+#vmodal .vbar b{position:absolute;top:-4px;bottom:-4px;width:3px;background:#ff5c5c}
+#vmodal .vctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px}
+#vmodal .vctl button,#vmodal .vctl select{background:#262b35;color:#ddd;border:1px solid #445;border-radius:4px;padding:3px 8px;cursor:pointer}
+#vmodal .vctl button:hover{background:#323846}
+#vmodal #vpos{font-family:monospace;min-width:9em;display:inline-block;text-align:center;padding:2px 6px;border-radius:4px;background:#222}
+#vmodal #vpos.at{background:#7a2020;color:#fff}
+#vmodal .vhelp{color:#89a;font-size:12px;margin-top:6px}
+#vmodal .verr{color:#ff9a9a;margin:6px 0;display:none}
+"""
+
+VIDEO_JS = """
+<script>
+(function(){
+  const M = __VMSG__, CFG = __VCFG__;
+  if (!document.body.dataset.video) return;
+  const modal = document.getElementById('vmodal'), v = document.getElementById('vplayer');
+  const pos = document.getElementById('vpos'), title = document.getElementById('vtitle'), err = document.getElementById('verr');
+  const bar = document.getElementById('vbar'), fill = bar.querySelector('i'), mark = bar.querySelector('b');
+  const ofsEl = document.getElementById('vofs'), speed = document.getElementById('vspeed'), loop = document.getElementById('vloop');
+  const FPS = CFG.fps, KEY = 'kcb_video_offset';
+  let ofs = parseInt(localStorage.getItem(KEY) || '0', 10) || 0;   // ずれ補正（フレーム）
+  let cur = null, a = 0, b = 0, raf = 0;
+  const at = () => +cur.dataset.vt + ofs / FPS;
+  function showOfs(){ ofsEl.textContent = (ofs > 0 ? '+' : '') + ofs + 'F'; }
+  function rowText(btn){
+    const tr = btn.closest('tr');
+    return tr ? [...tr.cells].slice(1, 6).map(c => c.textContent.trim()).filter(Boolean).join('  ·  ') : '';
+  }
+  function draw(){
+    if (!cur) return;
+    const t = v.currentTime, f = Math.round((t - at()) * FPS);
+    pos.textContent = f === 0 ? M.now : (f < 0 ? M.before.replace('{n}', -f) : M.after.replace('{n}', f));
+    pos.classList.toggle('at', Math.abs(f) <= 2);
+    const span = Math.max(0.001, b - a);
+    fill.style.width = Math.min(100, Math.max(0, (t - a) / span * 100)) + '%';
+    mark.style.left = Math.min(100, Math.max(0, (at() - a) / span * 100)) + '%';
+    if (!v.paused && t >= b) {
+      if (loop.checked) v.currentTime = a; else v.pause();
+    }
+    raf = requestAnimationFrame(draw);
+  }
+  function clip(play){
+    a = Math.max(0, at() - CFG.lead); b = at() + CFG.after;
+    if (v.duration) b = Math.min(b, v.duration - 0.02);
+    v.currentTime = a;
+    if (play) v.play().catch(() => {});
+  }
+  function open(btn){
+    cur = btn; err.style.display = 'none';
+    title.textContent = rowText(btn);
+    modal.classList.add('open');
+    if (v.getAttribute('src') !== btn.dataset.src) {  // 場面ごとに切り出したファイル
+      v.setAttribute('src', btn.dataset.src);
+      v.addEventListener('loadedmetadata', () => { v.playbackRate = +speed.value; clip(true); }, {once: true});
+    } else {
+      v.playbackRate = +speed.value;
+      if (v.readyState >= 1) clip(true); else v.addEventListener('loadedmetadata', () => clip(true), {once: true});
+    }
+    cancelAnimationFrame(raf); raf = requestAnimationFrame(draw);
+  }
+  function close(){ v.pause(); modal.classList.remove('open'); cancelAnimationFrame(raf); cur = null; }
+  function step(n){ v.pause(); v.currentTime = Math.max(0, v.currentTime + n / FPS); }
+  function sibling(d){
+    const list = [...(cur.closest('table') || document).querySelectorAll('button.vid')];
+    const i = list.indexOf(cur) + d;
+    if (i >= 0 && i < list.length) open(list[i]);
+  }
+  v.addEventListener('error', () => { err.textContent = M.notready; err.style.display = 'block'; });
+  document.addEventListener('click', ev => {
+    const btn = ev.target.closest('button.vid');
+    if (btn) return open(btn);
+    if (!cur) return;
+    if (ev.target === modal) return close();
+    const act = ev.target.closest('[data-va]');
+    if (!act) return;
+    const k = act.dataset.va;
+    if (k === 'close') close();
+    else if (k === 'replay') clip(true);
+    else if (k === 'play') v.paused ? v.play() : v.pause();
+    else if (k === 'back') step(-1);
+    else if (k === 'fwd') step(1);
+    else if (k === 'prev') sibling(-1);
+    else if (k === 'next') sibling(1);
+    else if (k === 'retry') { err.style.display = 'none'; v.load(); v.addEventListener('loadedmetadata', () => clip(true), {once: true}); }
+    else if (k === 'ofs-' || k === 'ofs+') { ofs += k === 'ofs+' ? 1 : -1; localStorage.setItem(KEY, ofs); showOfs(); }
+  });
+  bar.addEventListener('click', ev => {
+    const r = bar.getBoundingClientRect();
+    v.currentTime = a + (b - a) * (ev.clientX - r.left) / r.width;
+  });
+  speed.addEventListener('change', () => { v.playbackRate = +speed.value; });
+  document.addEventListener('keydown', ev => {
+    if (!cur || ev.target.tagName === 'SELECT') return;
+    const k = ev.key;
+    if (k === 'Escape') close();
+    else if (k === ' ') { ev.preventDefault(); v.paused ? v.play() : v.pause(); }
+    else if (k === 'ArrowLeft' || k === ',') { ev.preventDefault(); step(-1); }
+    else if (k === 'ArrowRight' || k === '.') { ev.preventDefault(); step(1); }
+    else if (k === 'r' || k === 'R') clip(true);
+    else if (k === 'n' || k === 'N') sibling(1);
+    else if (k === 'p' || k === 'P') sibling(-1);
+    else if (k === '1' || k === '2' || k === '3') { speed.value = {'1': '0.25', '2': '0.5', '3': '1'}[k]; v.playbackRate = +speed.value; }
+    else return;
+  });
+  showOfs();
+})();
+</script>
+"""
+
+VIDEO_MSG = {
+    "now": ("▶ この場面", "▶ this moment"),
+    "before": ("場面の {n}F 前", "{n}F before"),
+    "after": ("場面の {n}F 後", "{n}F after"),
+    "notready": ("動画を読み込めません。録画の仕上げ中かもしれません（試合の直後は数秒かかります）。少し待ってから「読み込み直す」を押してください。"
+                 "動画を消した場合（punish_config.json の video.keep）は再生できません。",
+                 "Could not load the video. It may still be finishing (takes a few seconds right after the match); wait and press Reload. "
+                 "Videos deleted by video.keep in punish_config.json can't be played."),
+}
+
+
+def _video_player_html(video: dict) -> str:
+    msg = {k: L(ja, en) for k, (ja, en) in VIDEO_MSG.items()}
+    cfg = {"fps": video["fps"], "lead": video["lead"], "after": video["after"]}
+    js = (VIDEO_JS.replace("__VMSG__", json.dumps(msg, ensure_ascii=False).replace("</", "<\\/"))
+          .replace("__VCFG__", json.dumps(cfg)))
+    keys = L("Space 再生/停止 ・ ← → 1F送り ・ R もう一度 ・ 1 / 2 / 3 速度 0.25 / 0.5 / 1 ・ N / P 次・前の場面 ・ Esc 閉じる",
+             "Space play/pause · ← → step 1F · R replay · 1 / 2 / 3 speed 0.25 / 0.5 / 1 · N / P next / previous · Esc close")
+    speeds = "".join(f"<option value={x}{' selected' if x == '1' else ''}>{x}x</option>" for x in ("0.25", "0.5", "1"))
+    return (f"<style>{VIDEO_CSS}</style><div id=vmodal><div class=vbox>"
+            f"<div class=vhead><span id=vtitle></span><button data-va=close style='background:none;border:0;color:#ccc;font-size:18px;cursor:pointer'>✕</button></div>"
+            f"<video id=vplayer preload=metadata playsinline></video>"
+            f"<div id=verr class=verr></div>"
+            f"<div id=vbar class=vbar title='{L('クリックで移動（赤線が場面）', 'Click to seek (red line = the moment)')}'><i></i><b></b></div>"
+            f"<div class=vctl>"
+            f"<button data-va=replay>⟲ {L('もう一度', 'Replay')}</button>"
+            f"<button data-va=play>⏯</button>"
+            f"<button data-va=back>◀ 1F</button><button data-va=fwd>1F ▶</button>"
+            f"<span id=vpos></span>"
+            f"{L('速度', 'Speed')} <select id=vspeed>{speeds}</select>"
+            f"<label><input type=checkbox id=vloop checked> {L('繰り返す', 'Loop')}</label>"
+            f"<span title='{L('動画が場面とずれているときに調整（全レポート共通で保存）', 'Adjust if the video is out of sync with the moment (saved for all reports)')}'>"
+            f"{L('ずれ補正', 'Sync')} <button data-va=ofs->−</button> <span id=vofs>0F</span> <button data-va=ofs+>+</button></span>"
+            f"<button data-va=prev>← {L('前の場面', 'Previous')}</button><button data-va=next>{L('次の場面', 'Next')} →</button>"
+            f"<button data-va=retry>{L('読み込み直す', 'Reload')}</button>"
+            f"</div><div class=vhelp>{keys}</div>"
+            f"</div></div>{js}")
+
+
+# ---- 録画（watch） ----
+
+def find_ffmpeg(vcfg: dict) -> str | None:
+    cands = []
+    if vcfg.get("ffmpeg"):
+        cands.append(str(vcfg["ffmpeg"]))
+    cands += [os.path.join(HERE, "..", "tools", "ffmpeg.exe"), os.path.join(HERE, "ffmpeg.exe")]
+    for c in cands:
+        if os.path.isfile(c):
+            return os.path.abspath(c)
+    return shutil.which("ffmpeg")
+
+
+COLOR_TAGS = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
+
+
+def capture_sources(vcfg: dict) -> list:
+    """[(名前, 録画元のフィルタ)]。前から順に試す。window は SF6 のウィンドウだけ（Windows Graphics Capture。ffmpeg 8 以降）、
+    monitor はモニター全体（Desktop Duplication。ffmpeg 6 以降）。"""
+    fps = int(vcfg.get("fps") or 60)
+    monitor = ("monitor", f"ddagrab=output_idx={int(vcfg.get('monitor') or 0)}:framerate={fps}")
+    exe = str(vcfg.get("window_exe") or "")
+    if str(vcfg.get("capture") or "window").lower() == "window" and re.fullmatch(r"[0-9A-Za-z_ -]{1,64}", exe):
+        return [("window", f"gfxcapture=window_exe=(?i)^{exe}:capture_cursor=0:max_framerate={fps}"), monitor]
+    return [monitor]
+
+
+def video_encoders(vcfg: dict) -> list:
+    """[(名前, 録画元のあとに付けるフィルタ, エンコードの引数)]。GPU のエンコーダーを先に試す。"""
+    fps = int(vcfg.get("fps") or 60)
+    q, g = str(int(vcfg.get("quality") or 28)), str(max(1, fps // 2))  # キーフレームは0.5秒ごと（シーク・切り出しを細かく）
+    return [
+        ("nvenc", f",{COLOR_TAGS}", ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", q, "-b:v", "0", "-g", g]),
+        ("amf", f",{COLOR_TAGS}", ["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", q, "-qp_p", q, "-g", g]),
+        ("qsv", f",{COLOR_TAGS},hwmap=derive_device=qsv,format=qsv", ["-c:v", "h264_qsv", "-global_quality", q, "-g", g]),
+        ("x264", ",hwdownload,format=bgra,scale=-2:720:out_color_matrix=bt709:out_range=tv,format=yuv420p",
+         ["-c:v", "libx264", "-preset", "veryfast", "-crf", q, "-g", g,
+          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]),
+    ]
+
+
+def _popen_flags() -> int:
+    if os.name != "nt":
+        return 0
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+
+
+def detect_encoder(ffmpeg: str, vcfg: dict):
+    """使えるエンコーダーを短く試して選ぶ（SF6 が起動していなくても試せるようにモニター全体で）。
+    (名前, フィルタ, 引数) か、使えなければ (None, 理由)。"""
+    want = str(vcfg.get("encoder") or "auto").lower()
+    errors = []
+    test_src = capture_sources({**vcfg, "capture": "monitor"})[0][1]
+    for name, vf, enc in video_encoders(vcfg):
+        if want != "auto" and name != want:
+            continue
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", test_src + vf, "-frames:v", "3"] + enc + ["-f", "null", "-"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, creationflags=_popen_flags())
+        except (OSError, subprocess.TimeoutExpired) as e:
+            errors.append(f"{name}: {e}")
+            continue
+        if r.returncode == 0:
+            return name, vf, enc
+        errors.append(f"{name}: {(r.stderr or '').strip().splitlines()[-1:] or r.returncode}")
+    return None, "; ".join(errors) or want
+
+
+class _KillOnClose:
+    """watch が終了（黒い画面を閉じた場合も）したら ffmpeg も終わらせる（Windows のジョブオブジェクト）。"""
+
+    def __init__(self):
+        self.job = None
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            k32.OpenProcess.restype = wintypes.HANDLE
+
+            class LIMIT(ctypes.Structure):
+                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+            class IO(ctypes.Structure):
+                _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+
+            class EXT(ctypes.Structure):
+                _fields_ = [("Basic", LIMIT), ("Io", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
+                            ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                            ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+            job = k32.CreateJobObjectW(None, None)
+            info = EXT()
+            info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if job and k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                self.job, self.k32 = job, k32
+        except Exception:
+            self.job = None
+
+    def add(self, proc) -> None:
+        if not self.job:
+            return
+        try:
+            h = self.k32.OpenProcess(0x0101, False, proc.pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+            if h:
+                self.k32.AssignProcessToJobObject(self.job, h)
+                self.k32.CloseHandle(h)
+        except Exception:
+            pass
+
+
+START_LINE = re.compile(r"start: (\d{9,}\.\d+)")
+
+
+class VideoRecorder:
+    """記録スクリプトの合図（sf6punish_video.json）を見て ffmpeg で録画する。"""
+
+    def __init__(self, data_dir: str, video_dir: str, vcfg: dict, ffmpeg: str, encoder: tuple, log=print):
+        self.data_dir, self.video_dir, self.vcfg, self.ffmpeg, self.log = data_dir, video_dir, vcfg, ffmpeg, log
+        self.enc_name, self.vf, self.enc_args = encoder
+        self.capture = capture_sources(vcfg)   # 録画元。前から順に試す
+        self.capture_idx = 0
+        self.sources = set(vcfg.get("sources") or [])
+        self.proc = None
+        self.session = None
+        self.kind = None
+        self.started = 0.0
+        self.done = set()       # 終わったセッション（同じ合図で録り直さない）
+        self.stderr_tail = []
+        self.killer = _KillOnClose()
+        self.lock = threading.Lock()
+        os.makedirs(video_dir, exist_ok=True)
+        self._cleanup_leftovers()
+
+    # ファイル
+    def _path(self, session: str, ext: str) -> str:
+        return os.path.join(self.video_dir, session + ext)
+
+    def _write_meta(self, sid: str, **kw) -> None:
+        path = self._path(sid, ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            meta = {}
+        meta.update(kw)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        os.replace(tmp, path)
+
+    def _remove(self, session: str) -> None:
+        paths = [self._path(session, ext) for ext in (".mkv", ".mp4", ".json", "_parts.csv")]
+        paths += glob.glob(os.path.join(self.video_dir, session + "_[cp][0-9]*.mp4"))  # 切り出した場面
+        for path in paths:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def _cleanup_leftovers(self) -> None:
+        """前回 watch が途中で終わったときの録画途中のファイルを消す。"""
+        for mkv in glob.glob(os.path.join(self.video_dir, "*.mkv")):
+            self._remove(os.path.splitext(os.path.basename(mkv))[0])
+
+    def _prune(self) -> None:
+        """新しい試合から keep 試合分だけ残す（場面ごとのファイルもまとめて消す）。"""
+        keep = int(self.vcfg.get("keep") or 0)
+        if keep <= 0:
+            return
+        metas = [m for m in glob.glob(os.path.join(self.video_dir, "*.json"))
+                 if VIDEO_SESSION.match(os.path.splitext(os.path.basename(m))[0])]
+        for old in sorted(metas, key=os.path.getmtime, reverse=True)[keep:]:
+            self._remove(os.path.splitext(os.path.basename(old))[0])
+
+    # 合図
+    def read_state(self) -> dict | None:
+        try:
+            with open(os.path.join(self.data_dir, VIDEO_STATE_FILE), encoding="utf-8") as f:
+                s = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return s if isinstance(s, dict) else None
+
+    def poll(self, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        s = self.read_state() or {}
+        state, session = s.get("state"), s.get("session")
+        at = s.get("at") if isinstance(s.get("at"), (int, float)) else 0
+        fresh = abs(now - at) <= 10
+        if self.session and self.proc is not None and self.proc.poll() is not None and now - self.started < 10 \
+                and self.capture_idx + 1 < len(self.capture):
+            # すぐ終わった＝ウィンドウが見つからない・この ffmpeg ではウィンドウを録画できない。次の録画元で録り直す
+            self.capture_idx += 1
+            exe = self.vcfg.get("window_exe")
+            if any("Failed to find capture source" in x for x in self.stderr_tail):
+                self.log(L(f"録画: {exe} のウィンドウが見つからないので、モニター全体を録画します",
+                           f"Recording: no {exe} window found, recording the whole monitor"))
+            else:  # ffmpeg が古い（gfxcapture が無い）など
+                detail = (self.stderr_tail or [""])[-1]
+                self.log(L(f"録画: ウィンドウだけの録画ができないので、モニター全体を録画します（{detail}）",
+                           f"Recording: window capture is not available, recording the whole monitor ({detail})"))
+            self.begin(self.session, self.kind, keep_source=True)
+        if self.session:
+            if state == "idle" or (session != self.session) or state == "end":
+                saved = s.get("saved") if state == "end" and session == self.session else None
+                self.finish(saved)
+            elif now - at > 30:  # 合図が途絶えた（ゲームが終了した・スクリプトが止まった）
+                self.log(L("録画: ゲームからの合図が途絶えたので録画を止めました", "Recording: lost contact with the game, stopped recording"))
+                self.finish(None)
+        if (not self.session and state == "battle" and isinstance(session, str) and VIDEO_SESSION.match(session)
+                and session not in self.done and fresh):
+            self.done.add(session)
+            if s.get("kind") in self.sources:
+                self.begin(session, str(s.get("kind")))
+
+    # 録画
+    def begin(self, session: str, kind: str, keep_source: bool = False) -> None:
+        if not keep_source:
+            self.capture_idx = 0
+        mkv = self._path(session, ".mkv")
+        limit = str(int(float(self.vcfg.get("max_minutes") or 15) * 60))
+        source_name, source = self.capture[self.capture_idx]
+        cmd = [self.ffmpeg, "-hide_banner", "-nostats", "-y", "-use_wallclock_as_timestamps", "1",
+               "-f", "lavfi", "-i", source + self.vf, "-t", limit] + self.enc_args + [mkv]
+        spawn = time.time()
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                    creationflags=_popen_flags())
+        except OSError as e:
+            self.log(L(f"録画を始められませんでした: {e}", f"Could not start recording: {e}"))
+            return
+        self.killer.add(proc)
+        self.proc, self.session, self.kind, self.started = proc, session, kind, spawn
+        self.stderr_tail = []
+        try:  # ffmpeg が最初のフレームの時刻を出すまでは、起動した時刻を仮に入れておく
+            with self.lock:
+                self._write_meta(session, session=session, kind=kind, file=session + ".mp4", start=spawn,
+                                 start_source="spawn", status="recording", encoder=self.enc_name, capture=source_name)
+        except OSError as e:
+            self.log(L(f"録画の情報を保存できませんでした: {e}", f"Could not write the recording info: {e}"))
+        threading.Thread(target=self._read_stderr, args=(proc, session), daemon=True).start()
+        where = L("ウィンドウ", "window") if source_name == "window" else L("モニター全体", "whole monitor")
+        self.log(L(f"[{time.strftime('%H:%M:%S')}] 録画開始（{kind}・{where}）", f"[{time.strftime('%H:%M:%S')}] Recording started ({kind}, {where})"))
+
+    def _read_stderr(self, proc, session: str) -> None:
+        found = False
+        for raw in iter(proc.stderr.readline, b""):
+            line = raw.decode("utf-8", "replace").rstrip()
+            self.stderr_tail = (self.stderr_tail + [line])[-20:]
+            m = None if found else START_LINE.search(line)
+            if m:
+                found = True
+                start = float(m.group(1))
+                if abs(start - time.time()) < 120:  # 念のため（時計がおかしいときは起動した時刻のまま）
+                    with self.lock:
+                        self._write_meta(session, start=start, start_source="ffmpeg")
+
+    def _stop_proc(self, proc) -> int | None:
+        try:
+            proc.stdin.write(b"q")
+            proc.stdin.flush()
+        except OSError:
+            pass
+        try:
+            return proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return proc.wait(timeout=5)
+
+    def finish(self, saved) -> None:
+        proc, session = self.proc, self.session
+        self.proc = self.session = None
+        if proc is None or session is None:
+            return
+        code = self._stop_proc(proc)
+        if not saved:
+            self._remove(session)
+            self.log(L(f"[{time.strftime('%H:%M:%S')}] 録画を破棄しました（記録が保存されなかった試合）",
+                       f"[{time.strftime('%H:%M:%S')}] Discarded the recording (the match was not saved)"))
+            return
+        mkv, mp4 = self._path(session, ".mkv"), self._path(session, ".mp4")
+        if not os.path.isfile(mkv) or os.path.getsize(mkv) == 0:
+            self.log(L(f"録画に失敗しました（ffmpeg 終了コード {code}）: ", f"Recording failed (ffmpeg exit code {code}): ")
+                     + " / ".join(self.stderr_tail[-3:]))
+            self._remove(session)
+            return
+        with self.lock:
+            self._write_meta(session, status="processing", capture_file=str(saved))
+        # 仕上げ（mkv → mp4。ブラウザで再生・シークできる形に詰め直すだけなので数秒）
+        cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", mkv, "-c", "copy", "-movflags", "+faststart", mp4]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, creationflags=_popen_flags())
+            ok = r.returncode == 0 and os.path.isfile(mp4)
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if ok:
+            os.remove(mkv)
+            with self.lock:
+                self._write_meta(session, status="ready")
+            self.log(L(f"[{time.strftime('%H:%M:%S')}] 録画を保存しました: {os.path.basename(mp4)}",
+                       f"[{time.strftime('%H:%M:%S')}] Saved the recording: {os.path.basename(mp4)}"))
+            self._prune()
+        else:
+            self.log(L("録画の仕上げ（mp4 への変換）に失敗しました", "Could not finish the recording (mp4 conversion failed)"))
+
+    def run_forever(self, interval: float = 0.25) -> None:
+        while True:
+            try:
+                self.poll()
+            except Exception as e:  # 録画の失敗で監視を止めない
+                self.log(L(f"録画エラー: {e}", f"Recording error: {e}"))
+            time.sleep(interval)
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            self.finish(None)
+
+
+def start_video_recorder(data_dir: str, report_dir: str, cfg: dict, log=print):
+    """punish_config.json の video.enabled が true なら録画を始める。録画しないときは None。"""
+    vcfg = video_config(cfg)
+    if not vcfg.get("enabled"):
+        return None
+    ffmpeg = find_ffmpeg(vcfg)
+    if not ffmpeg:
+        log(L("動画: ffmpeg が見つからないので録画しません。ffmpeg を入れるか、punish_config.json の video.ffmpeg に ffmpeg.exe の場所を書いてください。",
+              "Video: ffmpeg was not found, so nothing is recorded. Install ffmpeg or set video.ffmpeg in punish_config.json to the path of ffmpeg.exe."))
+        return None
+    enc = detect_encoder(ffmpeg, vcfg)
+    if enc[0] is None:
+        log(L(f"動画: 画面を録画できませんでした（{enc[1]}）", f"Video: screen recording does not work here ({enc[1]})"))
+        return None
+    rec = VideoRecorder(data_dir, video_dir_of(report_dir), vcfg, ffmpeg, enc, log)
+    where = (L(f"{vcfg.get('window_exe')} のウィンドウ", f"{vcfg.get('window_exe')} window") if rec.capture[0][0] == "window"
+             else L(f"モニター {vcfg.get('monitor', 0)}", f"monitor {vcfg.get('monitor', 0)}"))
+    keep = L("場面の前後だけ保存", "keeping only the moments") if vcfg.get("clips") else L("試合全体を保存", "keeping whole matches")
+    log(L(f"動画: 録画します（{where}、エンコーダー {enc[0]}、対象 {', '.join(sorted(rec.sources))}、{keep}）",
+          f"Video: recording on ({where}, encoder {enc[0]}, for {', '.join(sorted(rec.sources))}, {keep})"))
+    threading.Thread(target=rec.run_forever, daemon=True).start()
+    return rec
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def load_config(path: str) -> dict:
+    with open(path, encoding="utf-8-sig") as f:  # メモ帳が先頭に BOM を付けて保存しても読めるように
+        return json.load(f)
+
+
+def write_report(path: str, cfg: dict, out_dir: str, moves_dir: str | None,
+                 db: LearnedDB | None = None) -> tuple[str, dict]:
+    result = analyze(path, cfg, moves_dir, learned=db)
+    if db is not None:
+        db.save()
+    result["video"] = prepare_video(result, video_dir_of(out_dir), cfg)
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, os.path.splitext(os.path.basename(path))[0] + ".html")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(render_html(result))
+    return out, result
+
+
+def summary_line(result: dict) -> str:
+    parts = []
+    for sr in result["sides"]:
+        m = sum(1 for e in sr.events if e.outcome == "missed")
+        p = sum(1 for e in sr.events if e.outcome == "punished")
+        t = len([e for e in turn_focus(sr.events, result.get("turn_min_advantage", TURN_MIN_ADVANTAGE)) if e.turn_outcome in ("missed", "lost")])
+        b = sum(1 for e in sr.events if e.mash_outcome)
+        a = attack_summary(sr.attack_events)
+        parts.append(L(f"{sr.name}: 見逃し {m} / 反撃成功 {p} / 打ち返せた {t} / 不利で暴れた {b} / 攻めで被弾 {a['total']}（{a['damage']}ダメージ）",
+                       f"{sr.name}: missed {m} / punished {p} / could take turn {t} / mashed while minus {b} / hit on offense {a['total']} ({a['damage']} damage)"))
+    return " | ".join(parts)
+
+
+def _steam_libraries() -> list:
+    libs = []
+    for steam in (r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"):
+        vdf = os.path.join(steam, "steamapps", "libraryfolders.vdf")
+        try:
+            with open(vdf, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    m = re.search(r'"path"\s+"(.+?)"', line)
+                    if m:
+                        libs.append(m.group(1).replace("\\\\", "\\"))
+        except OSError:
+            pass
+        libs.append(steam)
+    for drive in "CDEFGH":
+        libs.append(f"{drive}:\\SteamLibrary")
+    seen, out = set(), []
+    for lib in libs:
+        key = os.path.normcase(os.path.normpath(lib))
+        if key not in seen:
+            seen.add(key)
+            out.append(lib)
+    return out
+
+
+def guess_data_dir() -> str | None:
+    """ゲーム本体（StreetFighter6.exe）があるSF6フォルダの reframework/data を探す。
+    配布zipをSF6フォルダに展開した場合（SF6/KnowledgeCheckBreaker/analyzer）は、そのSF6フォルダを最優先で使う。"""
+    games = [os.path.abspath(os.path.join(HERE, "..", ".."))]
+    games += [os.path.join(lib, "steamapps", "common", "Street Fighter 6") for lib in _steam_libraries()]
+    for game in games:
+        if os.path.isfile(os.path.join(game, "StreetFighter6.exe")):
+            data = os.path.join(game, "reframework", "data")
+            try:
+                os.makedirs(data, exist_ok=True)  # まだ一度も記録していなければ作っておく
+            except OSError:
+                continue
+            return data
+    return None
+
+
+def render_index(report_dir: str) -> str:
+    files = sorted(glob.glob(os.path.join(report_dir, "*.html")), key=os.path.getmtime, reverse=True)
+    rows = "".join(
+        f"<tr><td>{time.strftime('%m/%d %H:%M', time.localtime(os.path.getmtime(f)))}</td>"
+        f"<td><a style='color:#9cf' href='/reports/{html.escape(os.path.basename(f))}'>{html.escape(os.path.basename(f))}</a></td></tr>"
+        for f in files[:200]
+    )
+    return (f"<!doctype html><html lang={LANG}><meta charset=utf-8><title>{APP_NAME} {L('レポート一覧', 'reports')}</title><style>{CSS}</style><body>"
+            f"<h1>{APP_NAME} — {L('レポート一覧', 'reports')}</h1>"
+            f"<table><tr><th>{L('日時', 'Date')}</th><th>{L('レポート', 'Report')}</th></tr>{rows}</table></body></html>")
+
+
+JUMP_FILE = "sf6punish_jump.json"
+JUMP_STATUS_FILE = "sf6punish_jump_status.json"
+
+
+def build_jump_command(body: dict, cfg: dict, now: float | None = None) -> dict:
+    """レポートの ▶ から来た要求を、ゲーム側スクリプトへの命令にする。飛び先は場面の少し手前。"""
+    rnd, st = body.get("round"), body.get("st")
+    if isinstance(rnd, bool) or isinstance(st, bool) or not isinstance(rnd, (int, float)) or not isinstance(st, (int, float)):
+        raise ValueError(L("round / st が数値ではありません", "round / st must be numbers"))
+    rnd, st = int(rnd), int(st)
+    if not 0 <= rnd <= 9 or st < 0:
+        raise ValueError(L("round / st の範囲が不正です", "round / st out of range"))
+    lead = int(cfg.get("jump_lead_frames", 90))
+    now = time.time() if now is None else now
+    rid = str(body.get("replay_id") or "")[:32]
+    cmd = {"id": str(time.time_ns()), "round": rnd, "st": max(0, st - lead), "replay_id": rid, "at": int(now), "lang": LANG}
+    m = re.fullmatch(r"(\d{1,4}),(\d{1,4})", str(body.get("chars") or ""))
+    if m:  # オンライン対戦中の記録: 開いているリプレイのキャラが同じときだけ移動する
+        cmd["p1_char"], cmd["p2_char"] = int(m.group(1)), int(m.group(2))
+    return cmd
+
+
+def write_jump_command(data_dir: str, cmd: dict) -> None:
+    path = os.path.join(data_dir, JUMP_FILE)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cmd, f)
+    os.replace(tmp, path)  # ゲーム側が書きかけを読まないように
+
+
+def read_jump_status(data_dir: str, want_id: str) -> dict:
+    try:
+        with open(os.path.join(data_dir, JUMP_STATUS_FILE), encoding="utf-8") as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        s = None
+    if not isinstance(s, dict) or str(s.get("id")) != want_id:
+        return {"id": want_id, "state": "pending"}
+    return {"id": want_id, "state": s.get("state"), "message": s.get("message")}
+
+
+REPORT_NAME = re.compile(r"^sf6punish_\d{8}_\d{6}_[^/\\]+\.html$")
+
+
+def capture_for_report(data_dir: str, report_name: str) -> str | None:
+    """レポート名（sf6punish_….html）に対応する記録ファイル。無ければ None。"""
+    name = os.path.basename(report_name or "")
+    if not REPORT_NAME.match(name):
+        return None
+    path = os.path.join(data_dir, name[:-5] + ".json")
+    return path if os.path.isfile(path) else None
+
+
+def handle_exclude(body: dict, cfg: dict) -> tuple[object, str, bool]:
+    """POST /api/exclude の中身を確認して保存する。(キャラID, 技名, 除外するか) を返す。"""
+    cid = str(body.get("char", "")).strip()
+    name = body.get("name")
+    if not cid.isdigit() or not isinstance(name, str) or not 0 < len(name) <= 120:
+        raise ValueError(L("キャラか技名が不正です", "invalid character or move name"))
+    exclude = bool(body.get("exclude"))
+    set_excluded(cfg.get("excluded_moves_file"), cid, name, exclude)
+    return cid, name, exclude
+
+
+def make_handler(report_dir: str, data_dir: str, cfg: dict, reanalyze=None):
+    """reanalyze(記録ファイルのパス) を渡すと、除外設定を変えたときにレポートを作り直す。"""
+    excluded_path = cfg.get("excluded_moves_file") or DEFAULT_EXCLUDED
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):  # コンソールを汚さない
+            pass
+
+        def _send(self, code: int, body: str, ctype="text/html; charset=utf-8"):
+            data = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _json(self, code: int, obj: dict):
+            return self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
+
+        def do_POST(self):
+            route = self.path.split("?", 1)[0]
+            if route not in ("/api/jump", "/api/exclude"):
+                return self._send(404, "not found", "text/plain; charset=utf-8")
+            # Content-Type を JSON に限ることで、他のサイトから勝手に送られるのを防ぐ（ブラウザが事前確認を挟む）
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                return self._json(415, {"ok": False, "message": L("Content-Type が不正です", "invalid Content-Type")})
+            if route == "/api/exclude":
+                return self._exclude()
+            try:
+                n = min(int(self.headers.get("Content-Length") or 0), 4096)
+                cmd = build_jump_command(json.loads(self.rfile.read(n) or b"{}"), cfg)
+                write_jump_command(data_dir, cmd)
+            except (ValueError, OSError) as e:
+                return self._json(400, {"ok": False, "message": L(f"送信できませんでした: {e}", f"Could not send: {e}")})
+            return self._json(200, {"ok": True, "id": cmd["id"]})
+
+        def _exclude(self):
+            try:
+                n = min(int(self.headers.get("Content-Length") or 0), 4096)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                _, name, exclude = handle_exclude(body, cfg)
+            except (ValueError, OSError, AttributeError) as e:
+                return self._json(400, {"ok": False, "message": L(f"保存できませんでした: {e}", f"Could not save: {e}")})
+            if LANG == "ja":
+                msg = f"「{name}」を反撃候補から{'外しました' if exclude else '戻しました'}"
+            else:
+                msg = f"{'Removed' if exclude else 'Restored'} \"{move_label(name)}\" {'from' if exclude else 'to'} punish options"
+            capture = capture_for_report(data_dir, body.get("report", ""))
+            if reanalyze and capture:
+                try:
+                    reanalyze(capture)
+                    return self._json(200, {"ok": True, "reanalyzed": True, "message": msg + L("。解析し直しています…", ". Re-analyzing…")})
+                except Exception as e:  # 保存はできているので ok のまま知らせる
+                    return self._json(200, {"ok": True, "reanalyzed": False, "message": msg + L(f"（解析し直せませんでした: {e}）", f" (re-analysis failed: {e})")})
+            return self._json(200, {"ok": True, "reanalyzed": False, "message": msg + L("（次に解析したときに反映されます）", " (applies the next time it is analyzed)")})
+
+        def _send_video(self, name: str):
+            """録画の mp4。ブラウザがシークできるように Range（一部だけの取得）に応える。"""
+            full = os.path.join(video_dir_of(report_dir), name)
+            if not VIDEO_FILE_NAME.match(name) or not os.path.isfile(full):
+                return self._send(404, "not found", "text/plain; charset=utf-8")
+            size = os.path.getsize(full)
+            start, end = 0, size - 1
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", (self.headers.get("Range") or "").strip())
+            partial = bool(m and (m.group(1) or m.group(2)))
+            if partial:
+                if m.group(1):
+                    start = int(m.group(1))
+                    if m.group(2):
+                        end = min(int(m.group(2)), size - 1)
+                else:  # 末尾の n バイト
+                    start = max(0, size - int(m.group(2)))
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            length = end - start + 1
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            try:
+                with open(full, "rb") as f:
+                    f.seek(start)
+                    left = length
+                    while left > 0:
+                        chunk = f.read(min(1 << 20, left))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+            except OSError:  # ブラウザがシークで読み込みを打ち切ったときなど
+                pass
+
+        def do_GET(self):
+            path, _, query = self.path.partition("?")
+            if path.startswith("/reports/videos/"):
+                return self._send_video(os.path.basename(path))
+            if path == "/api/jump_status":
+                from urllib.parse import parse_qs
+                want = (parse_qs(query).get("id") or [""])[0]
+                return self._json(200, read_jump_status(data_dir, want))
+            if path in ("/", "/index.html"):
+                return self._send(200, render_index(report_dir))
+            if path.startswith("/reports/"):
+                name = os.path.basename(path[len("/reports/"):])
+                full = os.path.join(report_dir, name)
+                capture = capture_for_report(data_dir, name) if reanalyze else None
+                if capture and os.path.isfile(full) and os.path.isfile(excluded_path) and \
+                        os.path.getmtime(excluded_path) > os.path.getmtime(full):
+                    try:  # 除外設定がレポートより新しければ、開いたときに作り直す
+                        reanalyze(capture)
+                    except Exception:
+                        pass
+                if name.endswith(".html") and os.path.isfile(full):
+                    with open(full, encoding="utf-8") as f:
+                        return self._send(200, f.read())
+            self._send(404, "not found", "text/plain; charset=utf-8")
+
+    return Handler
+
+
+def start_server(report_dir: str, data_dir: str, cfg: dict, port: int, reanalyze=None) -> ThreadingHTTPServer:
+    os.makedirs(report_dir, exist_ok=True)
+    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(report_dir, data_dir, cfg, reanalyze))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def cmd_watch(args, cfg):
+    data_dir = args.data_dir or cfg.get("sf6_data_dir") or guess_data_dir()
+    if not data_dir or not os.path.isdir(data_dir):
+        sys.exit(L("SF6 の reframework/data フォルダが見つかりません。--data-dir か punish_config.json の sf6_data_dir で指定してください。",
+                   "Could not find SF6's reframework/data folder. Set it with --data-dir or sf6_data_dir in punish_config.json."))
+    port = int(args.port or cfg.get("server_port", 8765))
+    db = LearnedDB(cfg.get("learned_moves_file") or DEFAULT_LEARNED)
+    moves_dir = args.moves_dir or cfg.get("moves_dir")
+    lock = threading.Lock()  # 監視ループとレポート画面からの解析し直しが同時に DB を触らないように
+
+    def reanalyze(path):
+        with lock:
+            write_report(path, cfg, args.out, moves_dir, db)
+
+    try:
+        start_server(args.out, data_dir, cfg, port, reanalyze)
+    except OSError as e:
+        sys.exit(L(f"ポート {port} を使えません（{e}）。punish_config.json の server_port を変えてください。",
+                   f"Port {port} is not available ({e}). Change server_port in punish_config.json."))
+    base = f"http://127.0.0.1:{port}"
+    recorder = start_video_recorder(data_dir, args.out, cfg)
+    try:
+        _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recorder is not None)
+    finally:
+        if recorder:
+            recorder.stop()
+
+
+def _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recording=False):
+    print(L(f"監視中: {data_dir}\nレポート一覧: {base}/\nリプレイを最後まで再生すると自動で解析します（Ctrl+C で終了）",
+            f"Watching: {data_dir}\nReports: {base}/\nPlay a replay to the end and it is analyzed automatically (Ctrl+C to quit)"))
+    if not my_names_of(cfg):
+        print(L("※ 自分のCFN名が設定されていないため、両方のプレイヤーを解析します（setup.bat で設定できます）。",
+                "Note: my_names in punish_config.json is not set to your CFN name, so both players are analyzed (run setup.bat to set it)."))
+    existing = capture_files(data_dir)
+    learned_now = 0
+    with lock:
+        for path in existing:  # 過去の記録からも技を実測しておく
+            try:
+                learned_now += db.add_replay(load_replay(path))
+            except Exception:
+                pass
+        db.save()
+    if learned_now:
+        print(L(f"過去の記録から技を {learned_now} 回分実測しました", f"Measured {learned_now} move samples from earlier captures"))
+    seen = set(existing)
+    if args.all:
+        seen = set()
+    sizes: dict = {}
+    while True:
+        for path in capture_files(data_dir):
+            if path in seen:
+                continue
+            size = os.path.getsize(path)
+            if sizes.get(path) != size:  # 書き込み中かもしれないので、サイズが落ち着くまで待つ
+                sizes[path] = size
+                continue
+            seen.add(path)
+            try:
+                if recording:  # 録画の仕上げを待ってからレポートを作る（🎬 を付け、場面を切り出すため）
+                    wait_video_ready(video_dir_of(args.out), path)
+                with lock:
+                    out, result = write_report(path, cfg, args.out, moves_dir, db)
+                print(f"[{time.strftime('%H:%M:%S')}] {os.path.basename(path)} → {summary_line(result)}")
+                if not args.no_open:
+                    webbrowser.open(f"{base}/reports/{os.path.basename(out)}")
+            except Exception as e:  # 1ファイルの失敗で監視を止めない
+                print(L(f"解析エラー: {path}: {e}", f"Analysis error: {path}: {e}"))
+        time.sleep(1.0)
+
+
+CAPTURE_NAME = re.compile(r"^sf6punish_\d{8}_\d{6}_.+\.json$")
+
+
+def capture_files(data_dir: str) -> list:
+    """記録ファイル（sf6punish_<日付>_<時刻>_<ID>.json）だけ。ジャンプ命令や調査用のファイルは除く。"""
+    return sorted(p for p in glob.glob(os.path.join(data_dir, "sf6punish_*.json"))
+                  if CAPTURE_NAME.match(os.path.basename(p)))
+
+
+def cmd_analyze(args, cfg):
+    db = LearnedDB(cfg.get("learned_moves_file") or DEFAULT_LEARNED)
+    out, result = write_report(args.file, cfg, args.out, args.moves_dir or cfg.get("moves_dir"), db)
+    print(summary_line(result))
+    print(L(f"レポート: {out}", f"Report: {out}"))
+    if args.open:
+        webbrowser.open("file:///" + out.replace("\\", "/"))
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # CFN名の絵文字などで落ちないように
+        except (AttributeError, ValueError):
+            pass
+    ap = argparse.ArgumentParser(description=APP_NAME)
+    ap.add_argument("--config", default=DEFAULT_CONFIG)
+    ap.add_argument("--out", default=DEFAULT_REPORT_DIR, help="output folder for HTML reports")
+    ap.add_argument("--moves-dir", help="folder with sf6_moves name files (optional)")
+    ap.add_argument("--lang", choices=("en", "ja"), help="display language (overrides \"language\" in punish_config.json)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("watch", help="watch the SF6 folder and analyze new captures")
+    w.add_argument("--data-dir", help="SF6 reframework/data folder")
+    w.add_argument("--no-open", action="store_true", help="don't open the browser automatically")
+    w.add_argument("--all", action="store_true", help="also analyze existing captures")
+    w.add_argument("--port", type=int, help="report server port (default 8765)")
+    a = sub.add_parser("analyze", help="analyze one capture file")
+    a.add_argument("file")
+    a.add_argument("--open", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        cfg = load_config(args.config)
+    except json.JSONDecodeError as e:
+        # 書き換えでダブルクォートやカンマを消してしまったとき。言語設定も読めないので両方で出す
+        sys.exit(f"punish_config.json の {e.lineno} 行目 {e.colno} 文字目あたりの書き方が正しくありません"
+                 f"（ダブルクォート \" やカンマ , が消えていないか確認してください）。\n"
+                 f"punish_config.json is not valid JSON near line {e.lineno}, column {e.colno} "
+                 f"(check that no double quote \" or comma , was removed).\n({e.msg})")
+    set_language({"language": args.lang} if args.lang else cfg)
+    if args.cmd == "watch":
+        cmd_watch(args, cfg)
+    else:
+        cmd_analyze(args, cfg)
+
+
+if __name__ == "__main__":
+    main()

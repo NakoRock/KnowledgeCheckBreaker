@@ -1,0 +1,70 @@
+# jamie|69|cc65ba36
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Tensei Kick
+Phantom Sway(2)
+Falling Star Kick
+Hermit's Elbow
+Senei Kick
+Bitter Strikes(1)
+Bitter Strikes(2)
+Bitter Strikes(3)
+Full Moon Kick(1)
+Full Moon Kick(2)
+Intoxicated Assault(1)
+Intoxicated Assault(2)
+Intoxicated Assault(3)
+Ransui Haze(1)
+Ransui Haze(3rd hit / immediate)
+Ransui Haze(3rd hit / delayed)
+L Freeflow Strikes(1)
+M Freeflow Strikes(1)
+H Freeflow Strikes(1)
+OD Freeflow Strikes(1)
+L Freeflow Strikes(2)
+M Freeflow Strikes(2)
+H Freeflow Strikes(2)
+OD Freeflow Strikes(2)
+L Freeflow Strikes(3)
+M Freeflow Strikes(3)
+H Freeflow Strikes(3)
+OD Freeflow Strikes(3)
+L Freeflow Kicks(2)
+M Freeflow Kicks(2)
+H Freeflow Kicks(2)
+OD Freeflow Kicks(2)
+L Freeflow Kicks(3)
+M Freeflow Kicks(3)
+H Freeflow Kicks(3)
+OD Freeflow Kicks(3)
+L Swagger Step
+M Swagger Step
+H Swagger Step
+OD Swagger Step
+L Arrow Kick
+M Arrow Kick
+H Arrow Kick
+OD Arrow Kick
+L Bakkai
+M Bakkai
+H Bakkai
+OD Bakkai
+Tenshin
+OD Tenshin
+Swagger Hermit Punch
+OD Swagger Hermit Punch
+SA1 Breakin'
+SA3 Getsuga Saiho
+CA Getsuga Saiho
+Back Shaver
+Wheel Punch

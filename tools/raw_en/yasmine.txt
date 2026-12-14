@@ -1,0 +1,51 @@
+# yasmine|50|7e00227e
+Standing Light Punch: Magaang na Paglaslas
+Standing Light Kick: Mababang Sipa
+Standing Medium Punch: Pabalik-balik na Paglaslas
+Standing Medium Kick: Tagilirang Sipa
+Standing Heavy Punch: Tripleng Paglaslas
+Standing Heavy Kick: Tumatalon na Sipa
+Crouching Light Punch: Mabilisang Paglaslas
+Crouching Light Kick: Magaang na Sipa
+Crouching Medium Punch: Kalmot
+Crouching Medium Kick: Pandurog ng Lulod
+Crouching Heavy Punch: Mamimituin
+Crouching Heavy Kick: Gunting na Pabagsak
+Hiwang Pababa
+Walis na Pabagsak
+Kidlat na Hiwa
+Tatlong Hiwa
+Sunod-sunod na Sipa(1)
+Sunod-sunod na Sipa(2)
+Kumbinasyong Pampabagsak
+L Daloy ng Tubig
+L Alon(1)
+L Alon(2)
+M Daloy ng Tubig
+M Alon(1)
+M Alon(2)
+H Daloy ng Tubig
+H Alon(1)
+H Alon(2)
+OD Daloy ng Tubig
+OD Alon(1)
+OD Alon(2)
+M Talim ng Hangin
+H Talim ng Hangin
+OD Talim ng Hangin
+L Lipad ng Agila
+M Lipad ng Agila
+H Lipad ng Agila
+OD Lipad ng Agila
+L Pangil sa Likuran
+M Pangil sa Likuran
+H Pangil sa Likuran
+OD L Pangil sa Likuran
+OD M Pangil sa Likuran
+OD H Pangil sa Likuran
+Linya ng Liwanag
+SA1 Hiwa ng Kalangitan
+SA3 Pamumukadkad ng Sampaguita
+CA Pamumukadkad ng Sampaguita
+Pigil-Ulo
+Hila-Kamay

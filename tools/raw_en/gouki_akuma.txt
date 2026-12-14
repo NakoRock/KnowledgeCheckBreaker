@@ -1,0 +1,57 @@
+# gouki_akuma|56|faf616c9
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Skull Splitter
+Resso Snap Kick
+Rago High Kick
+Viscera Piercer
+Bone Crusher Axe Kick
+Kikoku Combination(1)
+Kikoku Combination(2)
+Kikoku Combination(3)
+L Gou Hadoken(Lv1)
+L Gou Hadoken(Lv2)
+L Gou Hadoken(Lv3)
+M Gou Hadoken(Lv1)
+M Gou Hadoken(Lv2)
+M Gou Hadoken(Lv3)
+H Gou Hadoken(Lv1)
+H Gou Hadoken(Lv2)
+H Gou Hadoken(Lv3)
+OD Gou Hadoken
+OD Gou Hadoken(Charged)
+L Gou Shoryuken
+M Gou Shoryuken
+H Gou Shoryuken
+OD Gou Shoryuken
+L Tatsumaki Zanku-kyaku
+M Tatsumaki Zanku-kyaku
+H Tatsumaki Zanku-kyaku
+OD Tatsumaki Zanku-kyaku
+L Adamant Flame(1)
+L Adamant Flame(2)
+M Adamant Flame(1)
+M Adamant Flame(2)
+H Adamant Flame(1)
+H Adamant Flame(2)
+OD Adamant Flame(1)
+OD Adamant Flame(2)
+Demon Low Slash
+Oboro Throw
+SA1 Messatsu Gohado
+SA2 Empyrean's End
+SA3 Sip of Calamity
+CA Sip of Calamity
+CA Shun Goku Satsu
+Goshoha
+Shuretto

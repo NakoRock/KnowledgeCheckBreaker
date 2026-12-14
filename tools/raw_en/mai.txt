@@ -1,0 +1,45 @@
+# mai|44|a0b2b00b
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Senkotsu Uchi
+Hien Ren Kyaku(2)
+Hien Ren Kyaku(3)
+Hoshi Kujaku(1)
+Hoshi Kujaku(2)
+L Kachousen
+L Kachousen(Charged)
+M Kachousen
+M Kachousen(Charged)
+H Kachousen
+H Kachousen(Charged)
+OD Kachousen
+OD Kachousen(Charged)
+Midare Kachousen
+L Hishou Ryuuenjin
+M Hishou Ryuuenjin
+H Hishou Ryuuenjin
+OD Hishou Ryuuenjin
+L Ryuuenbu
+M Ryuuenbu
+H Ryuuenbu
+OD Ryuuenbu
+L Hissatsu Shinobi Bachi
+M Hissatsu Shinobi Bachi
+H Hissatsu Shinobi Bachi
+OD Hissatsu Shinobi Bachi
+SA1 Kagerou no Mai
+SA2 Chou Hissatsu Shinobi Bachi
+SA3 Shiranui Ryuu: Enbu Ada Zakura
+CA Shiranui Ryuu: Enbu Ada Zakura
+Shiranui Gourin
+Fuusha Kuzushi

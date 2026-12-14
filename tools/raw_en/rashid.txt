@@ -1,0 +1,53 @@
+# rashid|52|aff9afc7
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Backup
+Tempest Moon
+[Air Current Boosted]Tempest Moon
+Flapping Spin
+Beak Assault
+Crescent Kick
+Rising Kick
+L Spinning Mixer
+[Air Current Boosted] L Spinning Mixer
+L Eagle Spike
+[Air Current Boosted] L Eagle Spike
+M Eagle Spike
+[Air Current Boosted] M Eagle Spike
+H Eagle Spike
+[Air Current Boosted] H Eagle Spike
+OD Eagle Spike
+[Air Current Boosted] OD Eagle Spike
+L Whirlwind Shot
+L Whirlwind Shot(Charged)
+L Whirlwind Shot(Longest possible button hold)
+M Whirlwind Shot
+M Whirlwind Shot(Charged)
+M Whirlwind Shot(Longest possible button hold)
+H Whirlwind Shot
+H Whirlwind Shot(Charged)
+H Whirlwind Shot(Longest possible button hold)
+OD Whirlwind Shot
+OD Whirlwind Shot(Charged)
+L Arabian Cyclone
+M Arabian Cyclone
+H Arabian Cyclone
+OD Arabian Cyclone
+Nail Assault
+SA1 Super Rashid Kick
+SA2 Ysaar
+SA3 Altair
+CA Altair
+Riding Glider
+Sunset Drop
+Desert Slider

@@ -1,0 +1,50 @@
+# ingrid|49|b76ce87b
+Standing Light Punch
+Standing Light Kick
+Standing Medium Punch
+Standing Medium Kick
+Standing Heavy Punch
+Standing Heavy Kick
+Crouching Light Punch
+Crouching Light Kick
+Crouching Medium Punch
+Crouching Medium Kick
+Crouching Heavy Punch
+Crouching Heavy Kick
+Sun Bright
+Halo Flight
+Pretty Heel Kick
+Glowing Touch(1)
+Glowing Touch(2)
+Luminous Uppercut(1)
+Luminous Uppercut(2)
+L Sun Shot
+M Sun Shot
+H Sun Shot
+OD L Sun Shot
+OD M Sun Shot
+OD H Sun Shot
+Sun Flare(Lv1)
+Sun Flare(Lv2)
+Sun Flare(Lv3)
+OD Sun Flare(Lv1)
+OD Sun Flare(Lv2)
+OD Sun Flare(Lv3)
+L Sun Rise
+M Sun Rise
+H Sun Rise
+OD Sun Rise
+Sun Veil
+OD Sun Veil
+Vanishing Sun (Upward)
+Vanishing Sun (Forward)
+SA1 Shining Sun(Lv1)
+SA1 Shining Sun(Lv2)
+SA1 Shining Sun(Lv3)
+SA2 Order of the Sun(Lv1)
+SA2 Order of the Sun(Lv2)
+SA2 Order of the Sun(Lv3)
+SA3 Cosmic Ray
+CA Cosmic Ray
+Strange Knuckle
+Gravity Drop

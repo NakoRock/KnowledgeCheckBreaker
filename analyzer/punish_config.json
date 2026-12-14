@@ -1,0 +1,65 @@
+{
+  "_my_names": "Replace YourCFNName with your CFN name, keeping the double quotes. Several names: [\"Name1\", \"Name2\"]. If left as is, both players are analyzed. / YourCFNName をダブルクォートを残したまま自分のCFN名に書き換えてください。そのままなら両プレイヤーを解析します。",
+  "my_names": ["YourCFNName"],
+
+  "_language": "Report / console language: \"en\" (English) or \"ja\" (日本語). / 表示言語: \"en\"（英語）か \"ja\"（日本語）。",
+  "language": "en",
+
+  "_sf6_data_dir": "SF6 reframework/data folder. Empty = auto-detect. / SF6 の reframework/data フォルダ。空なら自動で探します。",
+  "sf6_data_dir": "",
+
+  "_advantage_offset": "Correction added to detected frame advantage. / 検出した有利フレームの補正値。",
+  "advantage_offset": 0,
+
+  "max_window_frames": 90,
+  "_link_gap_max_frames": "Max gap (frames) judged for re-pressed strings such as jab, jab -> cr.MK. / 技を出し直す連携（小P刻み→中足など）を判定する最大の隙間F。",
+  "link_gap_max_frames": 10,
+  "_turn_min_advantage": "Smallest frame advantage shown in the 'Taking your turn' table (smaller ones stay in the full list). / 打ち返しの表に出す最小の有利F（これより小さい場面も一覧には残ります）。",
+  "turn_min_advantage": 1,
+  "_mash_max_delay": "Presses within this many frames after blockstun count as 'mashing while minus'. / ガード硬直が明けてから何F以内に出した技を「不利なのに暴れた」とみなすか。",
+  "mash_max_delay": 6,
+
+  "_jump_lead_frames": "How many frames before the moment the replay jumps to with the play button (60F = 1 s). / ▶ で何F手前に移動するか（60F＝1秒）。",
+  "jump_lead_frames": 90,
+
+  "_video": "Record the screen with ffmpeg while a match is recorded, and play each moment from the report (🎬). Needs ffmpeg (see README). enabled: true to record. sources: replay / online (Live edition) / offline (CPU, Training). capture: window (SF6 window only, ffmpeg 8+) / monitor (whole monitor). clips: true = keep only the moments in the report, false = keep whole matches. keep: number of matches to keep (oldest are deleted, 0 = keep all). quality: lower = better and bigger (20-32). encoder: auto / nvenc / amf / qsv / x264. monitor: 0 = main display. offset_ms: delay until a frame shows on screen. / 試合の記録中に ffmpeg で画面を録画し、レポートの 🎬 で場面を再生します。ffmpeg が必要です（README 参照）。enabled: true で録画。sources: replay（リプレイ）/ online（オンライン対戦・Live 版）/ offline（CPU戦・トレモ）。capture: window（SF6 のウィンドウだけ。ffmpeg 8 以降）/ monitor（モニター全体）。clips: true で レポートに出た場面の前後だけ残す、false で試合全体を残す。keep: 残す試合数（古いものから消す。0 = 消さない）。quality: 小さいほど高画質で大きいファイル（20〜32）。encoder: auto / nvenc / amf / qsv / x264。monitor: 0 = メインのモニター。offset_ms: 画面に出るまでの遅れ。",
+  "video": {
+    "enabled": false,
+    "ffmpeg": "",
+    "sources": ["replay", "online"],
+    "capture": "window",
+    "window_exe": "StreetFighter6",
+    "clips": true,
+    "keep": 30,
+    "quality": 28,
+    "encoder": "auto",
+    "monitor": 0,
+    "max_minutes": 15,
+    "offset_ms": 50,
+    "lead_seconds": 1.5,
+    "after_seconds": 2.5
+  },
+
+  "_server_port": "Port of the report server (http://127.0.0.1:8765/). / レポート一覧を配信するポート。",
+  "server_port": 8765,
+
+  "_include": "include_od: use OD moves as punishes (only with 2+ Drive bars and no Burnout). include_super: use SA/CA (only with enough meter). / OD技・SA/CAを反撃候補に含めるか。",
+  "include_od": true,
+  "include_super": false,
+
+  "_reach_overrides": "Per-move reach override (center-to-center distance, 2.0 = one Training Mode grid square). Character: English or Japanese name. Move: English or Japanese official name. / 技ごとのリーチの上書き。キャラ名・技名は英語でも日本語でも可。",
+  "_reach_overrides_example": { "Ryu": { "Crouching Medium Kick": 2.6 } },
+  "reach_overrides": {},
+
+  "_default_reach": "Rough reach per move type, used before a move is measured (N=normal U=unique S=special T=throw A=SA). Empty = built-in values. / 技の種類ごとのリーチ目安。",
+  "default_reach": {},
+
+  "_characters": "Only if you want to hand-write punish options instead of the official data. 'default' is a fallback for characters missing from the official data. / 公式データを使わず反撃技を手書きする場合だけ。",
+  "characters": {
+    "default": [
+      { "name": "4F light",  "startup": 4, "max_distance": 1.7 },
+      { "name": "6F medium", "startup": 6, "max_distance": 2.3 },
+      { "name": "8F heavy",  "startup": 8, "max_distance": 2.7 }
+    ]
+  }
+}
