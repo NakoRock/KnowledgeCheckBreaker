@@ -1,0 +1,73 @@
+# Builds the release zips and attaches them to a GitHub Release.
+#   push a tag like v1.2.0-beta  -> tests, build, create the Release (tags with "-" are marked pre-release)
+#   Actions tab -> Run workflow  -> tests and build only (zips are kept as a workflow artifact)
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Official Windows embeddable package from python.org, bundled unchanged into the "with Python" zips.
+  PY_EMBED_VERSION: "3.14.11"
+  PY_EMBED_SHA256: "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Test
+        working-directory: tests
+        run: python test_analyzer.py
+
+      - name: Download the embeddable Python
+        shell: pwsh
+        run: |
+          $f = "python-$env:PY_EMBED_VERSION-embed-amd64.zip"
+          Invoke-WebRequest "https://www.python.org/ftp/python/$env:PY_EMBED_VERSION/$f" -OutFile $f
+          $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:PY_EMBED_SHA256) { throw "SHA-256 mismatch for ${f}: $h" }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $f = "python-$env:PY_EMBED_VERSION-embed-amd64.zip"
+          python tools/make_release.py dist --python $f
+          if ($LASTEXITCODE) { exit 1 }
+          python tools/make_release.py dist --live --python $f
+          if ($LASTEXITCODE) { exit 1 }
+          python tools/make_release.py dist --no-python
+          if ($LASTEXITCODE) { exit 1 }
+          python tools/make_release.py dist --live --no-python
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem dist/*.zip | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release-zips
+          path: dist/
+
+      - name: Create the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS.txt \
+            --title "Knowledge Check Breaker ${GITHUB_REF_NAME#v}" \
+            --notes-file .github/RELEASE_NOTES.md $pre

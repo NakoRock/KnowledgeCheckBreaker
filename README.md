@@ -7,8 +7,8 @@ Play a replay with the REFramework script installed, and a report opens in your 
 missed punishes, gaps in the opponent's pressure, turns you could have taken, mashing while minus,
 and where your own offense got you hit — each with ▶ (jump the replay there) and 🎬 (watch it on video).
 
-**Download / user guide: [Nexus Mods](https://www.nexusmods.com/streetfighter6/mods/4535)**
-(the release zip bundles Python, so users don't need to install anything).
+**Download: [GitHub Releases](https://github.com/NakoRock/KnowledgeCheckBreaker/releases/latest) or [Nexus Mods](https://www.nexusmods.com/streetfighter6/mods/4535)**
+(the standard zip bundles Python, so users don't need to install anything; the `_NoPython` zip is for people who already have Python 3.11+).
 User documentation: [release/README.md](release/README.md) (English) / [release/README_JA.md](release/README_JA.md) (日本語).
 
 This repository is the source code. Everything in the release is plain text (Lua / Python / .bat);
@@ -26,6 +26,7 @@ the only binaries in the release zip are the unmodified official
 | `release/` | User READMEs and the default `punish_config.json` that go into the release zip |
 | `setup.bat`, `start_watch.bat` | Launchers (use the bundled Python, or an installed one) |
 | `tools/make_release.py` | Builds the release zips |
+| `.github/workflows/release.yml` | Pushing a `v*` tag runs the tests, builds the four zips and publishes them as a GitHub Release |
 | `tools/build_framedata.py`, `verify_raw.py`, `extract_*.js`, `raw*/` | Rebuild / verify the frame data from the official website (see `release/README_tools.md`) |
 | `tests/test_analyzer.py` | Tests (`python tests/test_analyzer.py`) |
 | `sample/` | A small synthetic capture and its report |
@@ -52,10 +53,14 @@ python test_analyzer.py
 ```
 python tools/make_release.py dist --python python-3.14.11-embed-amd64.zip
 python tools/make_release.py dist --live --python python-3.14.11-embed-amd64.zip
+python tools/make_release.py dist --no-python
+python tools/make_release.py dist --live --no-python
 ```
 
+To publish a release, push a tag (`git tag v1.2.0-beta && git push origin v1.2.0-beta`); GitHub Actions does the rest.
+
 `--python` takes the official embeddable zip from python.org (copied into `KnowledgeCheckBreaker/python/` unchanged);
-`--no-python` builds a zip without it (users then need their own Python).
+`--no-python` builds a `_NoPython` zip without it (users then need their own Python 3.11+; the READMEs in the zip say so).
 `--live` builds the Live edition, which only flips `LIVE_EDITION` in the Lua script
 (online recording also needs a REFramework build without the online restriction, which is not part of this project).
 

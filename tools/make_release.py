@@ -2,6 +2,7 @@
 --live: オンライン対戦も記録できる Live 版（記録スクリプトの LIVE_EDITION を true にし、README_LIVE.md を入れる）
 --python: python.org の Windows 用「埋め込み可能パッケージ」を KnowledgeCheckBreaker/python/ に入れる
           （利用者が Python を入れなくても setup.bat / start_watch.bat が動く）
+--no-python: Python を入れない版（zip 名の末尾が _NoPython。README を「Python を自分で入れる」説明に書き換える）
 zip の中身（SF6 のフォルダに展開する前提）:
   reframework/autorun/sf6_punish_capture.lua
   KnowledgeCheckBreaker/  README・解析ツール・フレームデータ・更新ツール
@@ -58,6 +59,41 @@ def live_rewrites(version: str) -> dict:
     }
 
 
+NOPY_MIN = "3.11"  # Python 非同梱版で案内する最低バージョン（3.11 と 3.14 で確認済み）
+
+
+def nopython_rewrites() -> dict:
+    """Python 非同梱版の zip に入れるときだけ書き換える部分（ファイル → [(元, 置き換え)]）。"""
+    return {
+        "release/README.md": [
+            ("Python is bundled (`KnowledgeCheckBreaker/python`), so you don't need to install it.",
+             f"This is the **no-Python package**: install [Python](https://www.python.org/downloads/windows/) {NOPY_MIN} or later yourself "
+             "(check \"Add python.exe to PATH\" in the installer). `setup.bat` / `start_watch.bat` use `python` or `py -3`.\n"
+             "If you don't want to install Python, use the package with Python bundled instead."),
+            ("- [Python](https://www.python.org/) (bundled; Python Software Foundation License, see `KnowledgeCheckBreaker/python/LICENSE.txt`)",
+             "- [Python](https://www.python.org/) (not included in this package; install it yourself)")],
+        "release/README_JA.md": [
+            ("Python は同梱しているので、入れる必要はありません（`KnowledgeCheckBreaker/python`）。",
+             f"これは **Python 非同梱版** です。[Python](https://www.python.org/downloads/windows/) {NOPY_MIN} 以上を自分で入れてください"
+             "（インストール時に \"Add python.exe to PATH\" にチェック）。`setup.bat` / `start_watch.bat` は `python` か `py -3` を使います。\n"
+             "Python を入れたくない場合は、Python 同梱版を使ってください。"),
+            ("- [Python](https://www.python.org/)（同梱。Python Software Foundation License。`KnowledgeCheckBreaker/python/LICENSE.txt`）",
+             "- [Python](https://www.python.org/)（この版には入っていません。各自でインストール）")],
+        "release/README_tools.md": [
+            ("   python\\python.exe tools\\verify_raw.py\n   python\\python.exe tools\\build_framedata.py\n",
+             "   python tools\\verify_raw.py\n   python tools\\build_framedata.py\n"),
+            ("   (`python\\python.exe` is the bundled Python; `python` also works if you have Python installed.)\n",
+             "   (Use `py -3` instead of `python` if `python` is not found.)\n"),
+            ("`python\\python.exe tools\\verify_raw.py` → `python\\python.exe tools\\build_framedata.py` を実行（`python\\python.exe` は同梱の Python。Python を入れていれば `python` でも可）",
+             "`python tools\\verify_raw.py` → `python tools\\build_framedata.py` を実行（`python` が見つからなければ `py -3`）")],
+        "analyzer/no_python.txt": [
+            ("配布 zip をもう一度、そのまま SF6 のフォルダに展開してください（KnowledgeCheckBreaker\\python フォルダが入っています）。\nまたは Python 3.9 以上を",
+             f"これは Python 非同梱版です。Python {NOPY_MIN} 以上を"),
+            ("Extract the release zip into the SF6 folder again (it includes KnowledgeCheckBreaker\\python),\nor install Python 3.9+ from",
+             f"This is the no-Python package. Install Python {NOPY_MIN}+ from")],
+    }
+
+
 def embedded_python_files(embed_zip: str) -> list:
     """埋め込み可能パッケージの中身 [(zip 内の名前, データ)]。python.exe と標準ライブラリが入っているか確かめる。"""
     with zipfile.ZipFile(embed_zip) as z:
@@ -87,14 +123,18 @@ def main(out_dir: str, live: bool = False, embed_python: str | None = None) -> s
     if lua.count(LIVE_FLAG) != 1:
         sys.exit(f"{LUA} に「{LIVE_FLAG}」が1つだけあるはずです（通常版は false のまま置いておく）")
     rewrites = live_rewrites(__version__) if live else {}
-    name = f"KnowledgeCheckBreaker_Live_v{LIVE_VERSION}.zip" if live else f"KnowledgeCheckBreaker_v{__version__}.zip"
+    if not embed_python:
+        for src, pairs in nopython_rewrites().items():
+            rewrites[src] = rewrites.get(src, []) + pairs
+    name = f"KnowledgeCheckBreaker_Live_v{LIVE_VERSION}" if live else f"KnowledgeCheckBreaker_v{__version__}"
+    name += ".zip" if embed_python else "_NoPython.zip"
     out = os.path.join(out_dir, name)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for src, dst in files:
             if src in rewrites:
                 text = open(os.path.join(ROOT, src), encoding="utf-8").read()
                 for a, b in rewrites[src]:
-                    want = 2 if src == "release/README_LIVE.md" else 1
+                    want = 2 if a == "v__LIVE_VERSION__" else 1
                     if text.count(a) != want:
                         sys.exit(f"{src}: Live 版の書き換え先「{a.strip()}」が {want} 個あるはずです（{text.count(a)} 個）")
                     text = text.replace(a, b)
