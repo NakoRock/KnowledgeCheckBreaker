@@ -2560,7 +2560,8 @@ JS_MSG = {
 
 # 新しいレポートができたことを、ブラウザで開いているページに知らせる（ゲームからフォーカスを奪わないため）。
 # ページは /api/latest を数秒ごとに見て、増えていたら: 一覧なら読み込み直し、レポートなら
-# 裏に隠れているときはそのまま新しいレポートへ移動、見ているときは右上に知らせを出す。
+# ブラウザを操作していないとき（ゲームをしている間）はそのまま新しいレポートへ移動、
+# ブラウザを操作している最中は読んでいるページを変えないよう右上に知らせを出す。
 _LATEST = {"seq": 0, "report": "", "boot": str(time.time_ns())}
 
 
@@ -2584,7 +2585,7 @@ NEWREPORT_JS = """
         seen = s.seq;
         const url = '/reports/' + encodeURIComponent(s.report);
         if (ON_INDEX) { location.reload(); return; }
-        if (document.hidden) { location.href = url; return; }
+        if (document.hidden || !document.hasFocus()) { location.href = url; return; }
         const box = document.getElementById('newrep'), a = document.createElement('a');
         a.href = url; a.textContent = M.open; a.style.color = '#9cf';
         box.replaceChildren(M.new + ' ', a); box.style.display = 'block';
