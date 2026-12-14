@@ -888,7 +888,10 @@ class KeepGameFocusTest(unittest.TestCase):
                 if len(sleeps) >= 2:
                     raise KeyboardInterrupt
             before = sp._LATEST["seq"]
-            with mock.patch.object(sp.webbrowser, "open", opened.append), mock.patch.object(sp.time, "sleep", fake_sleep):
+            import contextlib
+            import io
+            with mock.patch.object(sp.webbrowser, "open", opened.append), mock.patch.object(sp.time, "sleep", fake_sleep), \
+                    contextlib.redirect_stdout(io.StringIO()):  # 英語版 Windows の CI では日本語を出力できないので捨てる
                 with self.assertRaises(KeyboardInterrupt):
                     sp._watch_loop(args, CFG, td, sp.LearnedDB(os.path.join(td, "learned.json")), None,
                                    threading.Lock(), "http://127.0.0.1:1")
