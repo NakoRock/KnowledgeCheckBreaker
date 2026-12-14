@@ -1,3 +1,18 @@
+## What's new in 1.2.1-beta / 1.2.1-beta の変更点
+
+- **Projectiles and traps**: a fireball thrown again while you were still blocking the first one is no longer counted as a huge minus
+  (it was reported as a missed punish). A projectile or trap released during an earlier action (Mai's bouncing fan, set-ups,
+  overlapping fireballs) is now marked "not judged" instead of being judged from the attacker's current move.
+- **The game keeps focus**: after matches recorded while you play (online in the Live edition, CPU / Training), the browser is no longer
+  brought to the front. The report list opens when `start_watch.bat` starts; keep it open and it switches to the new report by itself
+  while you are in the game. Replays still open the report as before. `open_browser_after_match: true` restores the old behavior.
+
+- **弾・設置技**: 1発目をガードしている間に撃たれた2発目の波動拳の硬直を、1発目の隙と数えていた問題を直しました（確反の見逃しと誤って出ていました）。
+  前の動作で出した弾・設置技（舞の跳ね返った扇、設置技、2発同時の弾など）をガードした場面は、「判定の対象外」として表示します。
+- **ゲームの画面のまま**: 対戦しながら記録した試合（Live 版のオンライン対戦・CPU戦・トレモ）のあと、ブラウザを前に出さなくなりました。
+  `start_watch.bat` を起動するとレポート一覧が開きます。開いたままにしておけば、ゲーム中に新しいレポートへ自動で切り替わります。
+  リプレイはこれまでどおりレポートを開きます。前の動作に戻すには `open_browser_after_match` を `true` にしてください。
+
 ## Downloads / ダウンロード
 
 | File | What it is |
