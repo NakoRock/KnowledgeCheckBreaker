@@ -781,6 +781,78 @@ class ShotAndFreezeTest(unittest.TestCase):
         self.assertEqual(self.learn(s)["1210"]["startup"], 6)
 
 
+class ProjectileBlockTest(unittest.TestCase):
+    """飛び道具・設置技をガードしたときの有利不利（P2 が撃ち、P1 がガード）。"""
+
+    def throw(self, s, action_id=904, margin=49, end=111):
+        atk = s.p[1]
+        atk.update(action_id=action_id, action_frame=0, end_frame=end, margin_frame=margin, act_st=ACT["SPECIAL"])
+        s.step(11)                                    # 11F目に弾が出る
+
+    def fly_and_block(self, s, frames_to_block, bs=19, hs=8, on_frame=None):
+        """弾が飛んで、frames_to_block F後に P1 がガードする（毎フレーム on_frame(i) を呼ぶ）。"""
+        atk, d = s.p[1], s.p[0]
+        for i in range(frames_to_block):
+            atk["shot_x"] = atk["posX"] - 0.3 - 0.08 * i
+            if on_frame:
+                on_frame(i)
+            s.step(1)
+        d.update(blockstun=bs, hitstop=hs, act_st=ACT["DEF"], action_id=50)
+        s.step(1)
+        atk["shot_x"] = None
+
+    def test_rethrown_projectile_is_not_counted_as_recovery(self):
+        # 波動拳の連射: 1発目をガードさせている間に出し終えて2発目を撃った。2発目の硬直を1発目の隙と数えない
+        s = Sim(dist=1.5)
+        s.step(10)
+        self.throw(s)
+        self.fly_and_block(s, 18)                     # 29F目にガード
+        atk = s.p[1]
+        for _ in range(26):                           # ガード硬直中に 49F目まで進んで…
+            if atk["action_frame"] >= 49:
+                atk["action_frame"] = -1              # 2発目（同じ action_id のまま先頭へ）
+            s.step(1)
+        s.step(60)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(20)
+        ev = [e for e in run(s) if e.stage_timer == 40][0]
+        self.assertLess(ev.advantage, 0)              # 撃った側が有利
+        self.assertNotEqual(ev.outcome, "missed")
+
+    def test_projectile_from_an_earlier_action_is_not_judged(self):
+        # 撃ったあと別の技（硬直の長い技）を出している最中に、前の弾（跳ね返った扇・設置技）が当たった
+        s = Sim(dist=1.5)
+        s.step(10)
+        self.throw(s, action_id=900, margin=30, end=40)
+        atk = s.p[1]
+
+        def recover_then_attack(i):
+            if i == 5:
+                atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+            if i == 10:
+                atk.update(act_st=ACT["ATCK"], action_id=650, action_frame=0, end_frame=70, margin_frame=60)
+        self.fly_and_block(s, 20, on_frame=recover_then_attack)
+        s.step(80)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(20)
+        [ev] = run(s)
+        self.assertEqual(ev.outcome, "not_punishable")
+        self.assertIn("飛び道具・設置技", ev.note)
+
+    def test_close_projectile_is_still_punishable(self):
+        # 近距離の弾をガード: 撃った技の硬直が P1 のガード硬直より長ければ、これまでどおり確反
+        s = Sim(dist=1.5)
+        s.step(10)
+        self.throw(s, action_id=904, margin=60, end=60)
+        self.fly_and_block(s, 2, bs=15, hs=8)         # 13F目にガード → 37F目に P1 が動ける
+        s.step(40)                                    # P2 は 60F目まで硬直
+        s.p[1].update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(20)
+        [ev] = run(s)
+        self.assertGreater(ev.advantage, 0)
+        self.assertEqual(ev.outcome, "missed")
+
+
 class SuperAndStrengthNameTest(unittest.TestCase):
     FD = {"moves": [
         {"cat": "S", "name": "弱 迅雷脚", "startup": 12}, {"cat": "S", "name": "中 迅雷脚", "startup": 16},

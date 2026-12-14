@@ -632,6 +632,28 @@ def _restarted(prev: dict, cur: dict) -> bool:
     return paf is not None and caf is not None and caf < paf and bool(lim) and paf >= lim - 1
 
 
+def _shot_source(frames: list, blocked_at: int, atk: int) -> str | None:
+    """frames[blocked_at] のガードを何でさせたか。
+    "body" = 本体の攻撃判定 / "own" = いま出している技の飛び道具 / "foreign" = 前に出した飛び道具・設置技
+    （弾を出した技とは別の動作中、または出し直したあとに当たった。舞の跳ね返った扇・設置技・弾の連射など）/
+    None = 当たり判定の記録がない。"""
+    window = range(max(0, blocked_at - 1), blocked_at + 1)
+    if any(frames[k].p[atk].get("atk_x") is not None for k in window):
+        return "body"
+    hits = [k for k in window if frames[k].p[atk].get("shot_x") is not None]
+    if not hits:
+        return None
+    s0 = hits[-1]
+    while s0 > 0 and frames[s0 - 1].p[atk].get("shot_x") is not None:
+        s0 -= 1
+    act = frames[s0].p[atk].get("action_id")
+    for k in range(s0 + 1, blocked_at + 1):
+        prev, cur = frames[k - 1].p[atk], frames[k].p[atk]
+        if cur.get("action_id") != act or _restarted(prev, cur):
+            return "foreign"
+    return "own"
+
+
 def _combo_damage(frames: list, k: int, dealer: int, victim: int) -> int | None:
     """frames[k] で dealer の攻撃が victim に当たってから、そのコンボが終わるまでのダメージ（dealer の combo_damage の最大）。"""
     dmg = 0
@@ -884,8 +906,10 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
                 atk_free = k
                 break
             new_action = a_cur.get("action_id")
-            if new_action == cur_action and k >= def_free and _restarted(a_prev, a_cur):
-                atk_free = k  # 同じ技を出し終えてから、もう一度出した（立ち中P → 立ち中P など）
+            if new_action == cur_action and _restarted(a_prev, a_cur):
+                # 同じ技を出し終えてから、もう一度出した（立ち中P → 立ち中P、波動拳の連射など）。
+                # 防御側がまだ固まっている間でも、出し直せた時点で攻撃側は動けている
+                atk_free = k
                 break
             if new_action != cur_action:
                 is_cancel = False
@@ -943,6 +967,16 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
             i = def_free
             continue
 
+        if _shot_source(frames, blocked_at, atk) == "foreign":
+            # 弾を出した技とは別の動作中に、飛び道具・設置技をガードした: 相手の硬直はその弾と関係ないので、
+            # 確反・打ち返し・暴れの判定はしない
+            ev.outcome = "not_punishable"
+            ev.note = L("飛び道具・設置技をガード（出した技とは別の動作中。判定の対象外）",
+                        "Blocked a projectile/trap thrown earlier (not judged)")
+            events.append(ev)
+            i = def_free
+            continue
+
         if atk_free is None:
             ev.outcome = "unknown"
             ev.note = L("相手の硬直終了を検出できず", "Could not detect end of opponent's recovery")
@@ -965,6 +999,9 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
             # 技の出し直し（小P刻み→中足など）: ガード硬直が明けてから次の技が当たるまでを隙間として測る
             ev.gap_link = True
             _measure_gap(rep, frames, ev, def_free, link_at, defender)  # 位置は link_at まで記録（atk_free までを含む）
+            if atk_free <= def_free:
+                # 防御側が固まっている間に相手が出し直した: 自分の行動は次の技が当たるまでで見る
+                ev.defender_did = _summarize_actions(rep, frames[def_free:link_at + 1], defender)
         else:
             _measure_positions(frames, ev, def_free, atk_free, defender)
         # 連携が終わったあとの自分の行動: 有利なら judge_turn()（打ち返し）、不利・五分なら judge_mash()（暴れ）で判定する
