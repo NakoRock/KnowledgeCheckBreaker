@@ -2758,6 +2758,40 @@ class ReactionTest(unittest.TestCase):
         self.assertNotIn("インパクト", other.note)
         self.assertNotIn("でも確定", impact.note)
 
+    def test_impact_two_fireballs_in_a_row(self):
+        """飛び道具を2発続けて撃った場面: 2発目を1発目の続きとみなして、余裕Fを長く数えない。
+        同じ action_id のまま撃ち直した（波動拳）ときと、別の action_id から始まる（豪波動拳の Full → Half → Full）ときの両方。"""
+        names = {**REACT_NAMES, 701: "SPA_TEST_Full", 702: "SPA_TEST_Half"}
+
+        def fireball(s, phases):
+            atk = s.p[1]
+            atk["hurt_x"] = atk["posX"] - 0.3
+            for i, (aid, length, margin) in enumerate(phases):
+                # margin = その動作の硬直が終わるF（豪波動拳の Full は技全体の長さを持ったまま、途中で Half に切り替わる）
+                atk.update(action_id=aid, action_frame=0, end_frame=margin, margin_frame=margin, act_st=ACT["SPECIAL"])
+                if i < len(phases) - 1:
+                    s.step(length)
+                    continue
+                s.step(length - 28)
+                atk["shot_x"] = atk["posX"] - 0.5   # 弾は出るが、自分までは届かない
+                s.step(28)
+                atk["shot_x"] = None
+
+        for phases in ([(700, 40, 40)], [(701, 8, 40), (702, 32, 32)]):
+            s = Sim(dist=2.0)
+            s.p2_names = names
+            s.step(10)
+            fireball(s, phases)
+            fireball(s, phases)                    # 出し終えてすぐ、もう1発
+            s.p[1].update(act_st=ACT["FOOTWORK"], action_id=1)
+            s.step(30)
+            res, _ = analyze_sim(s)
+            rep = res["replay"]
+            evs = sp.find_impact_reactions(rep, rep.frames, 0, 2.4, sp.reaction_tiers({}))
+            # 1発 40F の技に、発生 26F のインパクトが間に合うのは始まってから 14F まで（2発目の分を足して 50F 以上にはならない）
+            self.assertEqual([r.budget for r in evs], [14, 14], phases)
+            self.assertEqual([r.opp_cancel for r in evs], [False, False])
+
     def test_impact_on_reaction(self):
         s = Sim(dist=2.5)                          # 通常技は届かない（確反なし）がインパクトは届く距離
         blocked_special(s, length=70)              # ガードしたあと、まだ 40F 以上動けない → インパクト確定

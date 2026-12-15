@@ -2829,7 +2829,8 @@ def _move_starts(rep: Replay, frames: list, side: int, states: set) -> list:
     for i in range(1, len(frames)):
         prev, cur = frames[i - 1].p[side], frames[i].p[side]
         aid, paid = cur.get("action_id"), prev.get("action_id")
-        if aid is None or aid == paid:
+        again = aid == paid and _restarted(prev, cur)   # 同じ技を出し終えてから、もう一度出した（波動拳を2発続けて撃つ など）
+        if aid is None or (aid == paid and not again):
             continue
         st = _act_name(rep, cur)
         if st not in states or (cur.get("action_frame") or 0) > 1 or (cur.get("posY") or 0) > 0.05:
@@ -2838,11 +2839,30 @@ def _move_starts(rep: Replay, frames: list, side: int, states: set) -> list:
         if inter.startswith("ATK_CTA"):
             continue  # ドライブインパクト・ドライブラッシュ・リバーサル
         pst = _act_name(rep, prev)
-        cancel = pst in ("ATCK", "SPECIAL", "SUPER")
-        if cancel and names.get(paid) and names.get(aid) and _same_move_phase(names[paid], names[aid]):
+        in_move = pst in ("ATCK", "SPECIAL", "SUPER")
+        if in_move and not again and names.get(paid) and names.get(aid) and _same_move_phase(names[paid], names[aid]):
             continue
-        out.append((i, cancel))
+        # 前の技を最後まで出し終えてから出した技は、キャンセル・派生ではない（豪波動拳を2発続けて撃つ など）
+        out.append((i, in_move and not _finished(prev)))
     return out
+
+
+def _finished(p: dict) -> bool:
+    """その動作を最後のフレームまで出し終えた（硬直が終わって動ける）か。"""
+    mf, af = p.get("margin_frame"), p.get("action_frame")
+    return mf is not None and af is not None and mf > 0 and af >= mf - 1
+
+
+def _new_move_at(rep: Replay, frames: list, j: int, side: int) -> bool:
+    """frames[j] で side が、前の技を出し終えてから別の技を新しく出したか（同じ連携の続きではない）。"""
+    prev, cur = frames[j - 1].p[side], frames[j].p[side]
+    if cur.get("action_id") == prev.get("action_id"):
+        return _restarted(prev, cur)   # 同じ技をもう一度はじめから出した
+    if (cur.get("action_frame") or 0) > 1 or not _finished(prev):
+        return False
+    names = _move_names(rep, side)
+    pn, cn = names.get(prev.get("action_id")), names.get(cur.get("action_id"))
+    return not (pn and cn and _same_move_phase(pn, cn))
 
 
 def _move_end(rep: Replay, frames: list, k: int, side: int) -> int:
@@ -2862,6 +2882,8 @@ def _move_end(rep: Replay, frames: list, k: int, side: int) -> int:
         if _act_name(rep, cur) not in ("ATCK", "SPECIAL", "SUPER", None):
             return frames[j].stage_timer
         if cur.get("action_id") == prev.get("action_id"):
+            if _restarted(prev, cur):
+                return frames[j].stage_timer   # 出し終えて、同じ技をもう一度出した（そこで一度動けるようになっている）
             continue
         pn, cn = names.get(prev.get("action_id")), names.get(cur.get("action_id"))
         if pn and cn and _same_move_phase(pn, cn):
@@ -2931,6 +2953,8 @@ def find_strike_reactions(rep: Replay, frames: list, me: int, options: list, tie
         shot0 = frames[s_idx - 1].p[opp].get("shot_x") is not None
         for k in range(s_idx + 1, min(n, s_idx + 90)):
             po, co = frames[k - 1].p[opp], frames[k].p[opp]
+            if co.get("action_id") == cur_aid and _restarted(po, co):
+                break   # 出し終えて、同じ技をもう一度出した（2発目は別の場面）
             if co.get("action_id") != cur_aid:
                 pn, cn = onames.get(cur_aid), onames.get(co.get("action_id"))
                 if not (pn and cn and _same_move_phase(pn, cn)):
@@ -3077,6 +3101,8 @@ def find_impact_reactions(rep: Replay, frames: list, me: int, reach: float, tier
                 break
             if _act_name(rep, frames[k].p[opp]) not in ("SPECIAL", "ATCK", "SUPER"):
                 break   # 相手の連携が終わった（このあとの技は別の場面）
+            if k > s_idx and _new_move_at(rep, frames, k, opp):
+                break   # 相手は技を出し終えてから次の技を出した（続けて撃った2発目の飛び道具などは別の場面）
             if not _free(rep, pk) or pk.get("burnout") or (pk.get("drive") or 0) < IMPACT_COST:
                 continue
             tw = _toward(frames, k, me)
