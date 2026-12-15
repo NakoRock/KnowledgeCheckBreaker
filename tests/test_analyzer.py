@@ -2477,6 +2477,27 @@ class HistoryTest(unittest.TestCase):
         picked, _ = sp.my_sides(h, dict(CFG, trend_sources=["online", "replay", "offline"]))
         self.assertIn("g", [e["capture"] for e, _, _ in picked])
 
+    def test_frequent_opponent_is_not_my_character(self):
+        """よく当たる相手キャラ（自分のキャラがいる試合にしか出てこない）は、自分のキャラとみなさない。"""
+        h = sp.MatchHistory(None)
+
+        def entry(name, chars, names=(None, None)):
+            h.matches[name] = {"v": sp.HISTORY_VERSION, "capture": name, "saved_at": name, "source": "online",
+                               "chars": list(chars), "names": list(names),
+                               "sides": [{"side": i, "char_id": c, "opp_char_id": chars[1 - i]} for i, c in enumerate(chars)]}
+        for i in range(6):
+            entry(f"a{i}", (10, 22) if i % 2 else (22, 10))   # ケン対豪鬼ばかり（名前なし）
+        entry("b", (10, 2), ("me", "x"))
+        entry("c", (10, 5))
+        picked, st = sp.my_sides(h, CFG)
+        self.assertEqual(st["mains"], [10])
+        self.assertEqual(len(picked), 8)
+        self.assertTrue(all(s["char_id"] == 10 for _, s, _ in picked))
+        for i in range(3):
+            entry(f"d{i}", (22, 7 + i))   # 豪鬼も自分で使っている（ケンのいない試合に出てくる）
+        _, st = sp.my_sides(h, CFG)
+        self.assertEqual(st["mains"], [10, 22])
+
 
 READ_NAMES = {640: "ATK_2LP", 641: "ATK_2LP_TC", 700: "SPA_JINRAI_L", 710: "SPA_JINRAI_1"}
 

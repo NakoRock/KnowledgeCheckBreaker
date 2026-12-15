@@ -6218,12 +6218,18 @@ def my_sides(history: MatchHistory, cfg: dict) -> tuple[list, dict]:
     mains = _my_char_ids(cfg)
     if not mains:
         mains = {s.get("char_id") for _, s, _ in by_name}
+        mains.discard(None)
         counts: dict = {}
         for e in entries:
             for c in set(e.get("chars") or []):
                 counts[c] = counts.get(c, 0) + 1
-        for c, n in counts.items():
-            if n >= MAIN_CHAR_MIN and n >= MAIN_CHAR_SHARE * len(entries):
+        # よく出てくるキャラでも、自分のキャラがいる試合にしか出てこないなら、それはよく当たる相手（例: ケン対豪鬼ばかり）。
+        # 自分のキャラのいない試合に MAIN_CHAR_MIN 回以上出てくるキャラだけを、自分のキャラに加える（多い順に決める）。
+        for c, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+            if c is None or n < MAIN_CHAR_MIN or n < MAIN_CHAR_SHARE * len(entries):
+                continue
+            alone = sum(1 for e in entries if c in (e.get("chars") or []) and not mains & set(e.get("chars") or []))
+            if not mains or alone >= MAIN_CHAR_MIN:
                 mains.add(c)
     mains.discard(None)
     out = list(by_name)
