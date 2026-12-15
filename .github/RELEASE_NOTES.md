@@ -1,3 +1,11 @@
+## What's new in 1.3.1-beta / 1.3.1-beta の変更点
+
+- **Delete old files**: the report list has "Older than 3 / 5 / 7 / 10 days" buttons. They show how many captures (`reframework/data`), reports and
+  video files would be deleted and their size, then delete them after you confirm. The trends (`match_history.json`) and measured moves are kept.
+
+- **古いファイルの削除**: レポート一覧に「3日より前」「5日より前」「7日より前」「10日より前」のボタンを追加しました。古い記録（`reframework/data`）・
+  レポート・録画の件数と容量を表示し、確認してから削除します。負け方の傾向・推移の集計（`match_history.json`）と技の実測は残ります。
+
 ## What's new in 1.3.0-beta / 1.3.0-beta の変更点
 
 - **Timeline and training**: filterable match timelines with damage moments, cross-match trends and a JSON training list.

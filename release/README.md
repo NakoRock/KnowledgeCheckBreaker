@@ -1,4 +1,4 @@
-# Knowledge Check Breaker v1.3.0
+# Knowledge Check Breaker v1.3.1
 **Pass every knowledge check — no frame data homework required.**
 A missed-punish and frame-trap finder for Street Fighter 6 replays.
 
@@ -117,6 +117,9 @@ If moves you never use keep causing "Needs check", untick them (see "Excluding m
    - If the replay already ended (results screen), start playback again first.
    - Replays you navigate with ▶ are not auto-saved again.
 4. "← Back to report list" (top-left) returns to the report list.
+5. Captures, reports and videos pile up with every match. The "Older than 3 / 5 / 7 / 10 days" buttons on the report list delete older captures
+   (`sf6punish_*.json` in `reframework/data`), reports and videos after showing how many files and MB will go (this cannot be undone).
+   The trends are kept.
 
 ### Gaps in the opponent's pressure
 The tool measures the **gap**: frames from the end of your blockstun until the opponent's next attack connects.

@@ -2792,5 +2792,53 @@ class ImpactArmorTest(unittest.TestCase):
         self.assertEqual(r.outcome, "handled")
 
 
+
+class CleanupTest(unittest.TestCase):
+    """レポート一覧の「N日より前」ボタン: 古い記録・レポート・録画だけを消す。"""
+
+    def test_deletes_only_old_files(self):
+        import time
+        root = tempfile.mkdtemp()
+        rdir, data = os.path.join(root, "reports"), os.path.join(root, "data")
+        vdir = os.path.join(rdir, "videos")
+        for d in (rdir, data, vdir):
+            os.makedirs(d)
+        now = time.time()
+
+        def mk(path, days):
+            with open(path, "wb") as f:
+                f.write(b"x" * 100)
+            os.utime(path, (now - days * 86400, now - days * 86400))
+            return os.path.basename(path)
+
+        old = {mk(os.path.join(data, "sf6punish_20261201_100000_A.json"), 8),
+               mk(os.path.join(rdir, "sf6punish_20261201_100000_A.html"), 8),
+               mk(os.path.join(vdir, "20261201_100000_1.json"), 8),
+               mk(os.path.join(vdir, "20261201_100000_1_c01.mp4"), 8)}
+        keep = {mk(os.path.join(data, "sf6punish_20261215_100000_B.json"), 1),
+                mk(os.path.join(data, "sf6punish_settings.json"), 30),
+                mk(os.path.join(rdir, sp.TRAINING_FILE), 30),
+                mk(os.path.join(vdir, "20261201_090000_9.mkv"), 8)}
+        srv = sp.start_server(rdir, data, {}, 0)
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            self.assertIn("data-days=7", urllib.request.urlopen(base + "/").read().decode("utf-8"))
+            preview = json.loads(urllib.request.urlopen(base + "/api/cleanup?days=7").read())
+            self.assertEqual(preview["counts"], {"capture": 1, "report": 1, "video": 2})
+            self.assertEqual(len(os.listdir(vdir)), 3)  # 数えるだけでは消さない
+            req = urllib.request.Request(base + "/api/cleanup", data=json.dumps({"days": 4}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(req)
+            req = urllib.request.Request(base + "/api/cleanup", data=json.dumps({"days": 7}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            self.assertEqual(json.loads(urllib.request.urlopen(req).read())["total"], 4)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        left = set(os.listdir(data)) | set(os.listdir(rdir)) | set(os.listdir(vdir))
+        self.assertFalse(old & left)
+        self.assertTrue(keep <= left)
+
 if __name__ == "__main__":
     unittest.main()
