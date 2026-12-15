@@ -1,6 +1,8 @@
 """tools/raw/*.txt（公式フレームデータから抜き出した 分類|技名|発生）から analyzer/framedata.json を作る。
 tools/raw_en/*.txt（同じ並びの英語の技名）があれば、各技に name_en を付ける。
 tools/raw_cmd/*.txt（同じ並びのコマンド。extract_commands.js で作る）があれば、各技に cmd を付ける。
+tools/raw_frames/*.txt（同じ並びの 持続|硬直|ヒット|ガード|持続の内訳。extract_frames.js で作る）があれば、
+各技に active / recovery / hit / block と、全体F（total。持続の終わり＋硬直＋着地後）を付ける。
 
   python tools/build_framedata.py
 
@@ -19,6 +21,7 @@ from verify_raw import check  # noqa: E402
 RAW_DIR = os.path.join(HERE, "raw")
 RAW_EN_DIR = os.path.join(HERE, "raw_en")  # 英語版ページの技名（raw と同じ並び。1行目にrawのハッシュ）
 RAW_CMD_DIR = os.path.join(HERE, "raw_cmd")  # コマンド（raw と同じ並び。1行目にrawのハッシュ）
+RAW_FRAMES_DIR = os.path.join(HERE, "raw_frames")  # 持続・硬直・硬直差（raw と同じ並び。1行目にrawのハッシュ）
 OUT = os.path.join(HERE, "..", "analyzer", "framedata.json")
 SOURCE = "https://www.streetfighter.com/6/ja-jp/character/<slug>/frame"
 
@@ -61,6 +64,24 @@ def parse_startup(s: str):
     if not m or "※" in s:
         return None
     return int(m.group(1))
+
+
+def parse_total(active: str, recovery: str):
+    """全体F（技を出してから動けるようになるまで）と着地後の硬直。読めない・※付き（条件で変わる）は (None, None)。
+    「全体 49」→ 49。「6-15」「28+着地後12」→ 15 + 28 + 12 = 55（着地後 12）。"""
+    rec = recovery.strip().lstrip("※").strip()
+    act = active.strip()
+    if "※" in rec or "※" in act:
+        return None, None
+    m = re.fullmatch(r"全体\s*(\d+)", rec)
+    if m:
+        return int(m.group(1)), None
+    m = re.fullmatch(r"(\d+)(?:\+着地後(\d+))?", rec)
+    a = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?", act)
+    if not m or not a:
+        return None, None
+    land = int(m.group(2)) if m.group(2) else None
+    return int(a.group(2) or a.group(1)) + int(m.group(1)) + (land or 0), land
 
 
 def resource_of(cat: str, name: str):
@@ -118,6 +139,10 @@ def load_commands(slug: str, raw_head: str, n: int):
     return _load_aligned(RAW_CMD_DIR, slug, raw_head, n, "コマンド")
 
 
+def load_frames(slug: str, raw_head: str, n: int):
+    return _load_aligned(RAW_FRAMES_DIR, slug, raw_head, n, "動作フレーム")
+
+
 def build():
     chars = {}
     for slug, (cid, en) in SLUGS.items():
@@ -136,6 +161,7 @@ def build():
             name_count[name] = name_count.get(name, 0) + 1
         en_names = load_en_names(slug, head, len(lines))
         cmds = load_commands(slug, head, len(lines))
+        frames = load_frames(slug, head, len(lines))
         moves = []
         for i, (cat, name, st) in enumerate(lines):
             startup = parse_startup(st)
@@ -148,6 +174,14 @@ def build():
                 mv["name_en"] = en_names[i]
             if cmds and cmds[i]:
                 mv["cmd"] = cmds[i]
+            if frames and frames[i]:
+                active, recovery, hit, block, *rest = (frames[i].split("|") + [""] * 5)[:5]
+                mv.update({"active": active, "recovery": recovery, "hit": hit, "block": block})
+                total, land = parse_total(active, recovery)
+                if total is not None:
+                    mv["total"] = total
+                if land is not None:
+                    mv["landing"] = land
             if ok:
                 mv["resource"] = resource_of(cat, name)
                 mv["reach"] = default_reach(cat, name, startup)
@@ -157,7 +191,8 @@ def build():
         chars[str(cid)] = {"slug": slug, "name": jname, "en": en, "moves": moves}
     out = {
         "source": SOURCE,
-        "note": "発生フレームはCAPCOM公式サイトのフレームデータ（クラシック操作）。reach は公式データに無いため種類ごとの概算値。",
+        "note": "発生・持続・硬直・硬直差はCAPCOM公式サイトのフレームデータ（クラシック操作）。total = 持続の終わり＋硬直（＋着地後）。"
+                "reach は公式データに無いため種類ごとの概算値。",
         "built_from": sorted(os.listdir(RAW_DIR)),
         "characters": chars,
     }
