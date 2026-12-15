@@ -5950,6 +5950,90 @@ def guess_data_dir() -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# 古いファイルの削除（レポート一覧のボタンから）
+#   N 日より前の 記録（reframework/data の sf6punish_*.json）・レポート（*.html）・録画（reports/videos）を消す。
+#   試合をまたいだ集計（match_history.json）と実測（learned_moves.json）は残すので、傾向の画面はそのまま見られる。
+# ---------------------------------------------------------------------------
+
+CLEANUP_DAYS = (3, 5, 7, 10)
+CLEANUP_KINDS = ("capture", "report", "video")
+
+
+def cleanup_targets(report_dir: str, data_dir: str | None, days: int) -> list:
+    """days 日より前に更新されたファイル。(種類, パス) のリスト。録画途中の .mkv は対象にしない。"""
+    cutoff = time.time() - days * 86400
+
+    def old(p):
+        try:
+            return os.path.getmtime(p) < cutoff
+        except OSError:
+            return False
+
+    out = []
+    if data_dir and os.path.isdir(data_dir):
+        out += [("capture", p) for p in capture_files(data_dir) if old(p)]
+    out += [("report", p) for p in glob.glob(os.path.join(report_dir, "*.html"))
+            if REPORT_NAME.match(os.path.basename(p)) and old(p)]
+    vdir = video_dir_of(report_dir)
+    picked = set()
+    for meta in glob.glob(os.path.join(vdir, "*.json")):
+        session = os.path.splitext(os.path.basename(meta))[0]
+        if not VIDEO_SESSION.match(session) or not old(meta):
+            continue
+        paths = [os.path.join(vdir, session + ext) for ext in (".mp4", ".json", "_parts.csv")]
+        paths += glob.glob(os.path.join(vdir, session + "_[cp][0-9]*.mp4"))
+        picked.update(p for p in paths if os.path.isfile(p))
+    picked.update(p for p in glob.glob(os.path.join(vdir, "*.mp4"))  # 説明ファイルの無い古い動画
+                  if VIDEO_FILE_NAME.match(os.path.basename(p)) and old(p))
+    out += [("video", p) for p in sorted(picked)]
+    return out
+
+
+def cleanup_old_files(report_dir: str, data_dir: str | None, days: int, delete: bool) -> dict:
+    """delete=False なら数えるだけ。{"counts": {種類: 件数}, "bytes": 合計, "failed": 消せなかった数}。"""
+    counts = {k: 0 for k in CLEANUP_KINDS}
+    total = failed = 0
+    for kind, path in cleanup_targets(report_dir, data_dir, days):
+        try:
+            size = os.path.getsize(path)
+            if delete:
+                os.remove(path)
+        except OSError:
+            failed += 1
+            continue
+        counts[kind] += 1
+        total += size
+    return {"days": days, "counts": counts, "bytes": total, "failed": failed}
+
+
+def cleanup_summary(r: dict) -> str:
+    c, mb = r["counts"], r["bytes"] / (1024 * 1024)
+    return L(f"記録 {c['capture']} 件・レポート {c['report']} 件・録画ファイル {c['video']} 件（{mb:.1f} MB）",
+             f"{c['capture']} captures, {c['report']} reports, {c['video']} video files ({mb:.1f} MB)")
+
+
+def _cleanup_html() -> str:
+    buttons = "".join(f"<button class=jump data-days={d}>{L(f'{d}日より前', f'Older than {d} days')}</button> "
+                      for d in CLEANUP_DAYS)
+    return (f"<p class=meta style='margin:6px 0 10px'>{L('古いファイルを削除（記録・レポート・録画）', 'Delete old files (captures, reports, videos)')}: "
+            f"{buttons}<span id=cleanmsg></span></p>"
+            "<script>"
+            "document.querySelectorAll('button[data-days]').forEach(b => b.addEventListener('click', async () => {"
+            "  const days = Number(b.dataset.days), msg = document.getElementById('cleanmsg');"
+            "  try {"
+            "    const p = await (await fetch('/api/cleanup?days=' + days, {cache:'no-store'})).json();"
+            "    if (!p.ok || !p.total) { msg.textContent = p.message; return; }"
+            "    if (!confirm(p.message)) return;"
+            "    const r = await (await fetch('/api/cleanup', {method:'POST', headers:{'Content-Type':'application/json'},"
+            "                                                body: JSON.stringify({days})})).json();"
+            "    msg.textContent = r.message;"
+            "    if (r.ok) setTimeout(() => location.reload(), 1500);"
+            "  } catch (e) { msg.textContent = String(e); }"
+            "}));"
+            "</script>")
+
+
 def render_index(report_dir: str) -> str:
     files = sorted(glob.glob(os.path.join(report_dir, "*.html")), key=os.path.getmtime, reverse=True)
     rows = "".join(
@@ -5960,6 +6044,7 @@ def render_index(report_dir: str) -> str:
     return (f"<!doctype html><html lang={LANG}><meta charset=utf-8><title>{APP_NAME} {L('レポート一覧', 'reports')}</title><style>{CSS}</style><body>"
             f"<h1>{APP_NAME} — {L('レポート一覧', 'reports')}</h1>"
             f"<a class=back href='/trends'>{L('負け方の傾向・推移・トレモ練習リスト →', 'Trends and training list →')}</a>"
+            f"{_cleanup_html()}"
             f"<table><tr><th>{L('日時', 'Date')}</th><th>{L('レポート', 'Report')}</th></tr>{rows}</table>{_newreport_js(True)}</body></html>")
 
 
@@ -6619,13 +6704,20 @@ def make_handler(report_dir: str, data_dir: str, cfg: dict, reanalyze=None):
 
         def do_POST(self):
             route = self.path.split("?", 1)[0]
-            if route not in ("/api/jump", "/api/exclude"):
+            if route not in ("/api/jump", "/api/exclude", "/api/cleanup"):
                 return self._send(404, "not found", "text/plain; charset=utf-8")
             # Content-Type を JSON に限ることで、他のサイトから勝手に送られるのを防ぐ（ブラウザが事前確認を挟む）
             if not (self.headers.get("Content-Type") or "").startswith("application/json"):
                 return self._json(415, {"ok": False, "message": L("Content-Type が不正です", "invalid Content-Type")})
             if route == "/api/exclude":
                 return self._exclude()
+            if route == "/api/cleanup":
+                try:
+                    n = min(int(self.headers.get("Content-Length") or 0), 4096)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    body = {}
+                return self._cleanup(body.get("days") if isinstance(body, dict) else None, True)
             try:
                 n = min(int(self.headers.get("Content-Length") or 0), 4096)
                 cmd = build_jump_command(json.loads(self.rfile.read(n) or b"{}"), cfg)
@@ -6653,6 +6745,27 @@ def make_handler(report_dir: str, data_dir: str, cfg: dict, reanalyze=None):
                 except Exception as e:  # 保存はできているので ok のまま知らせる
                     return self._json(200, {"ok": True, "reanalyzed": False, "message": msg + L(f"（解析し直せませんでした: {e}）", f" (re-analysis failed: {e})")})
             return self._json(200, {"ok": True, "reanalyzed": False, "message": msg + L("（次に解析したときに反映されます）", " (applies the next time it is analyzed)")})
+
+        def _cleanup(self, days, delete: bool):
+            """GET /api/cleanup?days=N は数えるだけ、POST /api/cleanup {"days": N} で消す。"""
+            if isinstance(days, str) and days.isdigit():
+                days = int(days)
+            if isinstance(days, bool) or days not in CLEANUP_DAYS:
+                return self._json(400, {"ok": False, "total": 0,
+                                        "message": L("日数が不正です", "invalid number of days")})
+            r = cleanup_old_files(report_dir, data_dir, days, delete)
+            r["ok"], r["total"] = True, sum(r["counts"].values())
+            if not delete:
+                r["message"] = (L(f"{days}日より前のファイルはありません", f"No files older than {days} days")
+                                if not r["total"] else
+                                L(f"{days}日より前の {cleanup_summary(r)} を削除します。元に戻せません。\n"
+                                  "傾向の集計（match_history.json）は残ります。",
+                                  f"Delete {cleanup_summary(r)} older than {days} days? This cannot be undone.\n"
+                                  "The trends (match_history.json) are kept."))
+            else:
+                r["message"] = L(f"{cleanup_summary(r)} を削除しました", f"Deleted {cleanup_summary(r)}") + \
+                    (L(f"（{r['failed']} 件は消せませんでした）", f" ({r['failed']} could not be deleted)") if r["failed"] else "")
+            return self._json(200, r)
 
         def _send_video(self, name: str):
             """録画の mp4。ブラウザがシークできるように Range（一部だけの取得）に応える。"""
@@ -6704,6 +6817,9 @@ def make_handler(report_dir: str, data_dir: str, cfg: dict, reanalyze=None):
                 return self._send_video(os.path.basename(path))
             if path == "/api/latest":
                 return self._json(200, dict(_LATEST))
+            if path == "/api/cleanup":
+                from urllib.parse import parse_qs
+                return self._cleanup((parse_qs(query).get("days") or [""])[0], False)
             if path == "/api/jump_status":
                 from urllib.parse import parse_qs
                 want = (parse_qs(query).get("id") or [""])[0]
