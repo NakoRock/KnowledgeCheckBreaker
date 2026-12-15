@@ -2914,6 +2914,10 @@ def find_strike_reactions(rep: Replay, frames: list, me: int, options: list, tie
     startup_of(aid) = 相手の技の発生（相手の技が出る前に自分が当てて、実際の発生が分からないとき用）。"""
     opp = 1 - me
     opts = [o for o in options if o.startup and o.startup > 0 and o.resource not in ("DI",)]
+    # 実測した技があれば、それに対応する公式の技（リーチは種類ごとの目安）は使わない（確反・割り込みの判定と同じ）。
+    # 目安のリーチだと、届かない技（例: しゃがみ強Pの対空技）を「見てから間に合う」と出してしまう。
+    covered = {nm for o in opts if o.learned for nm in o.official_names}
+    opts = [o for o in opts if o.learned or o.name not in covered]
     if not opts or not rep.act_st_names:
         return []
     out = []

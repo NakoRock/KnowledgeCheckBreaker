@@ -2722,6 +2722,28 @@ class ReactionTest(unittest.TestCase):
         [t] = [t for t in summ["train"] if t["type"] == "react"]
         self.assertEqual((t["opp_action"], t["window"], t["tier"], t["ok"]), (650, 21, "ok", False))
 
+    def test_strike_uses_measured_reach(self):
+        """実測した技があれば、対応する公式の技（目安のリーチ）では「見てから間に合う」と判定しない。"""
+        s = Sim(dist=1.5)
+        slow_strike(s, startup=26)
+        res, _ = analyze_sim(s)
+        rep = res["replay"]
+        frames = rep.frames
+        tiers = sp.reaction_tiers({})
+        official = sp.PunishOption("しゃがみ強P", 4, 2.5, category="N")
+        measured = sp.PunishOption("しゃがみ強P（実測）", 4, 0.5, category="N", learned=True,
+                                   official_names=("しゃがみ強P",), reach_profile=(0.5,))
+        for f in frames:   # 相手のやられ判定は中心から 0.3 前（自分の技は 0.5 しか届かない）
+            if f.p[1].get("posX") is not None:
+                f.p[1]["hurt_x"] = f.p[1]["posX"] - 0.3
+        [r] = sp.find_strike_reactions(rep, frames, 0, [official], tiers)
+        self.assertEqual((r.budget, r.best_startup), (21, 4))          # 目安のリーチ 2.5 なら届く
+        [r] = sp.find_strike_reactions(rep, frames, 0, [official, measured], tiers)
+        self.assertEqual((r.best, r.tier), (None, "none"))             # 実測では届かない
+        other = sp.PunishOption("立ち弱P", 4, 2.5, category="N")       # 実測していない技は目安のまま使う
+        [r] = sp.find_strike_reactions(rep, frames, 0, [official, measured, other], tiers)
+        self.assertIn("立ち弱P", r.best)
+
     def test_impact_on_reaction(self):
         s = Sim(dist=2.5)                          # 通常技は届かない（確反なし）がインパクトは届く距離
         blocked_special(s, length=70)              # ガードしたあと、まだ 40F 以上動けない → インパクト確定
