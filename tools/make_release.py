@@ -35,6 +35,9 @@ FILES = [  # (プロジェクト内のパス, zip 内のパス)
     ("tools/extract_framedata.js", "KnowledgeCheckBreaker/tools/extract_framedata.js"),
     ("tools/extract_names_en.js", "KnowledgeCheckBreaker/tools/extract_names_en.js"),
     ("tools/extract_commands.js", "KnowledgeCheckBreaker/tools/extract_commands.js"),
+    ("tools/extract_frames.js", "KnowledgeCheckBreaker/tools/extract_frames.js"),
+    ("tools/extract_props.js", "KnowledgeCheckBreaker/tools/extract_props.js"),
+    ("tools/raw_props.txt", "KnowledgeCheckBreaker/tools/raw_props.txt"),
 ]
 # 個人情報が紛れ込んでいないかの確認（見つかったら zip を作らない）
 FORBIDDEN = [re.compile(p) for p in (r"[A-Za-z]:[\\/]+Users[\\/]", r"@gmail\.com")]
@@ -42,7 +45,7 @@ FORBIDDEN = [re.compile(p) for p in (r"[A-Za-z]:[\\/]+Users[\\/]", r"@gmail\.com
 
 LUA = "reframework/autorun/sf6_punish_capture.lua"
 LIVE_FLAG = "local LIVE_EDITION = false"
-LIVE_VERSION = "1.2.1"  # Live 版は通常版（__version__）とは別に番号を付ける
+LIVE_VERSION = "1.3.0"  # Live 版は通常版（__version__）とは別に番号を付ける
 
 
 def live_rewrites(version: str) -> dict:
@@ -107,7 +110,7 @@ def main(out_dir: str, live: bool = False, embed_python: str | None = None) -> s
     files = list(FILES)
     if live:
         files.append(("release/README_LIVE.md", "KnowledgeCheckBreaker/README_LIVE.md"))
-    for sub in ("raw", "raw_en", "raw_cmd"):  # 公式データの抜き出し（日本語）・英語の技名・コマンド
+    for sub in ("raw", "raw_en", "raw_cmd", "raw_frames"):  # 公式データの抜き出し（日本語）・英語の技名・コマンド・動作フレーム
         d = os.path.join(ROOT, "tools", sub)
         files += [(f"tools/{sub}/{n}", f"KnowledgeCheckBreaker/tools/{sub}/{n}") for n in sorted(os.listdir(d)) if n.endswith(".txt")]
     cfg = open(os.path.join(ROOT, "release", "punish_config.json"), encoding="utf-8").read()

@@ -18,11 +18,17 @@
   "turn_min_advantage": 1,
   "_mash_max_delay": "Presses within this many frames after blockstun count as 'mashing while minus'. / ガード硬直が明けてから何F以内に出した技を「不利なのに暴れた」とみなすか。",
   "mash_max_delay": 6,
+  "_reaction_frames": "Reaction windows (frames after the opponent's move starts that you can still press in time) for 'Reactable moments': easy / ok / hard. Shorter windows are not listed. / 「見てから反応できた場面」の余裕F（相手の技が始まってから、何F以内に押せば間に合うか）の目安。easy = 見てから余裕、ok = 見てから間に合う、hard = 頑張れば。これより短い場面は出しません。",
+  "reaction_frames": { "easy": 22, "ok": 18, "hard": 15 },
+  "_reaction_live_extra": "Frames added to the reaction windows for online matches (Live edition), for network delay. / オンライン対戦（Live 版）で余裕F に足すフレーム（通信の遅れ分）。",
+  "reaction_live_extra": 2,
+  "_impact_reach": "Drive Impact reach (center-to-center distance) for 'Drive Impact on reaction'. 0 = learned from your matches (2.4 until learned). / 見てからインパクトの判定に使うインパクトのリーチ（中心どうしの距離）。0 なら試合から覚えた値（覚えるまでは 2.4）。",
+  "impact_reach": 0,
 
   "_jump_lead_frames": "How many frames before the moment the replay jumps to with the play button (60F = 1 s). / ▶ で何F手前に移動するか（60F＝1秒）。",
   "jump_lead_frames": 90,
 
-  "_video": "Record the screen with ffmpeg while a match is recorded, and play each moment from the report (🎬). Needs ffmpeg (see README). enabled: true to record. sources: replay / online (Live edition) / offline (CPU, Training). capture: window (SF6 window only, ffmpeg 8+) / monitor (whole monitor). clips: true = keep only the moments in the report, false = keep whole matches. keep: number of matches to keep (oldest are deleted, 0 = keep all). quality: lower = better and bigger (20-32). encoder: auto / nvenc / amf / qsv / x264. monitor: 0 = main display. offset_ms: delay until a frame shows on screen. / 試合の記録中に ffmpeg で画面を録画し、レポートの 🎬 で場面を再生します。ffmpeg が必要です（README 参照）。enabled: true で録画。sources: replay（リプレイ）/ online（オンライン対戦・Live 版）/ offline（CPU戦・トレモ）。capture: window（SF6 のウィンドウだけ。ffmpeg 8 以降）/ monitor（モニター全体）。clips: true で レポートに出た場面の前後だけ残す、false で試合全体を残す。keep: 残す試合数（古いものから消す。0 = 消さない）。quality: 小さいほど高画質で大きいファイル（20〜32）。encoder: auto / nvenc / amf / qsv / x264。monitor: 0 = メインのモニター。offset_ms: 画面に出るまでの遅れ。",
+  "_video": "Record the screen with ffmpeg while a match is recorded, and play each moment from the report (🎬). Needs ffmpeg (see README). enabled: true to record. sources: replay / online (Live edition) / offline (CPU, Training). capture: window (SF6 window only, ffmpeg 8+) / monitor (whole monitor). clips: true = keep only the moments in the report, false = keep whole matches. keep: number of matches to keep (oldest are deleted, 0 = keep all). quality: lower = better and bigger (20-32). encoder: auto / nvenc / amf / qsv / x264. monitor: 0 = main display. offset_ms: delay until a frame shows on screen. damage_lead_seconds / damage_after_seconds: seconds played before / after a getting-hit moment. / 試合の記録中に ffmpeg で画面を録画し、レポートの 🎬 で場面を再生します。ffmpeg が必要です（README 参照）。enabled: true で録画。sources: replay（リプレイ）/ online（オンライン対戦・Live 版）/ offline（CPU戦・トレモ）。capture: window（SF6 のウィンドウだけ。ffmpeg 8 以降）/ monitor（モニター全体）。clips: true で レポートに出た場面の前後だけ残す、false で試合全体を残す。keep: 残す試合数（古いものから消す。0 = 消さない）。quality: 小さいほど高画質で大きいファイル（20〜32）。encoder: auto / nvenc / amf / qsv / x264。monitor: 0 = メインのモニター。offset_ms: 画面に出るまでの遅れ。damage_lead_seconds / damage_after_seconds: 被弾の場面を前後何秒再生・保存するか。",
   "video": {
     "enabled": false,
     "ffmpeg": "",
@@ -37,8 +43,15 @@
     "max_minutes": 15,
     "offset_ms": 50,
     "lead_seconds": 1.5,
-    "after_seconds": 2.5
+    "after_seconds": 2.5,
+    "damage_lead_seconds": 2.0,
+    "damage_after_seconds": 2.0
   },
+
+  "_trend_sources": "Matches used for trends and the training list: online / replay / offline (CPU, Training). / 傾向・推移・トレモ練習リストに使う試合。online（オンライン対戦）/ replay（リプレイ）/ offline（CPU戦・トレモ）。",
+  "trend_sources": ["online", "replay"],
+  "_my_characters": "Your character numbers (keys of framedata.json, e.g. 10 = Ken), used to tell your side in captures without player names. Empty = guessed from the characters you play. / 自分のキャラ番号（framedata.json のキー。例 10 = ケン）。名前の無い記録でどちらが自分かを決めるのに使います。空なら使っているキャラから推定。",
+  "my_characters": [],
 
   "_server_port": "Port of the report server (http://127.0.0.1:8765/). / レポート一覧を配信するポート。",
   "server_port": 8765,

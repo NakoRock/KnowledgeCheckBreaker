@@ -1,17 +1,35 @@
-## What's new in 1.2.1-beta / 1.2.1-beta の変更点
+## What's new in 1.3.0-beta / 1.3.0-beta の変更点
 
-- **Projectiles and traps**: a fireball thrown again while you were still blocking the first one is no longer counted as a huge minus
-  (it was reported as a missed punish). A projectile or trap released during an earlier action (Mai's bouncing fan, set-ups,
-  overlapping fireballs) is now marked "not judged" instead of being judged from the attacker's current move.
-- **The game keeps focus**: after matches recorded while you play (online in the Live edition, CPU / Training), the browser is no longer
-  brought to the front. The report list opens when `start_watch.bat` starts; keep it open and it switches to the new report by itself
-  while you are in the game. Replays still open the report as before. `open_browser_after_match: true` restores the old behavior.
+- **Timeline and training**: filterable match timelines with damage moments, cross-match trends and a JSON training list.
+- **Capture compatibility**: reads frame counters directly from `via.sfix`, avoiding fixed values reported on some setups.
+- **Reads**: after a move that leaves the opponent minus on block, did they stop, or continue with a special/super cancel or the next hit of a target combo?
+  The new "Reads" table shows how each of these went (reads lost = you pressed and got crushed), with the opponent's tendency per move.
+  Delayed strings (the opponent was plus and delayed the next hit) are listed here too. Also in the timeline, trends and the training list.
+- **Reactable moments**: for each opponent move (including cancels and follow-ups), how many frames after it started you could still press in time,
+  graded by human reaction time (easy ≥ 22F / reactable ≥ 18F / hard ≥ 15F; 2F stricter online). Two tables: moves you could stop with a button on reaction,
+  and moments where **Drive Impact on reaction was guaranteed**. Gap rows also say whether the gap can be reacted to. Thresholds: `reaction_frames`, `reaction_live_extra`.
+- **Drive Impact on reaction** uses the official damage and notes: moments are not listed when an armored hit has **armor break**, when the recoverable (white)
+  damage taken through armor would KO you, or when the opponent's move has **its own armor**. Armored hits include the ones that would have hit you if you had pressed it.
+  If you hit the opponent with something else first, the moment is shown as "Stopped it another way".
+- **Gaps**: a gap that only exists because the opponent delayed the next move is no longer reported as "interruptible".
+- **Move names** are identified more reliably (total frames, gauge use and startup), and the blocked move is shown when the opponent re-presses during blockstun.
+- `framedata.json` now has active / recovery / advantage, damage, armor break and armor from the official site; the zips include the files to rebuild it (`tools/`).
+- The trends data is rebuilt once on the first start after updating (about 0.5 s per match).
 
-- **弾・設置技**: 1発目をガードしている間に撃たれた2発目の波動拳の硬直を、1発目の隙と数えていた問題を直しました（確反の見逃しと誤って出ていました）。
-  前の動作で出した弾・設置技（舞の跳ね返った扇、設置技、2発同時の弾など）をガードした場面は、「判定の対象外」として表示します。
-- **ゲームの画面のまま**: 対戦しながら記録した試合（Live 版のオンライン対戦・CPU戦・トレモ）のあと、ブラウザを前に出さなくなりました。
-  `start_watch.bat` を起動するとレポート一覧が開きます。開いたままにしておけば、ゲーム中に新しいレポートへ自動で切り替わります。
-  リプレイはこれまでどおりレポートを開きます。前の動作に戻すには `open_browser_after_match` を `true` にしてください。
+- **タイムライン・練習リスト**: 被弾を含む試合の場面を絞り込めるタイムライン、試合をまたいだ傾向・推移、トレモ用の練習リスト（JSON）を追加しました。
+- **記録の互換性**: `via.sfix` からフレーム値を直接取得し、一部の環境で値が固定される問題を回避します。
+- **読み合い**: ガードさせて相手が不利になる技から、相手が止めたか、必殺技・SA へのキャンセルやターゲットコンボの次の段で続けたか。
+  新しい「読み合い」の表に結果（打ち返して潰された＝読み負け など）と、技ごとの相手の傾向を出します。相手有利で次の技を遅らせた「遅らせ」もここに出します。
+  タイムライン・傾向・練習リストにも入ります。
+- **見てから反応できた場面**: 相手の技（キャンセル・派生を含む）が始まってから、何F 以内に押せば間に合ったか（余裕F）を、人の反応速度の目安
+  （見てから余裕 22F〜／間に合う 18F〜／頑張れば 15F〜。オンラインは 2F 厳しく）で出します。「見てから技で止められた」と「**見てからインパクトが確定した**」の2つの表です。
+  連携の隙間の表にも、見てから間に合うかを出します。目安は `reaction_frames`・`reaction_live_extra` で変えられます。
+- **見てからインパクト** は公式のダメージ・備考を使います。アーマーで受ける攻撃に **アーマーブレイク** がある・アーマーで受けた白ダメージで体力が無くなる・
+  相手の技に **アーマー** がある場面は出しません。アーマーで受ける攻撃には、押していたら当たっていた攻撃も数えます。ほかの技を先に当てていた場面は「ほかの技で止めた」と出します。
+- **連携の隙間**: 相手が次の技を遅らせただけで空いた隙間を「割り込めた」と出さなくなりました。
+- **技名** の特定を改善しました（全体F・ゲージ使用・発生）。ガード硬直中に相手が技を出し直したときは、ガードした技を表示します。
+- `framedata.json` に公式サイトの持続・硬直・硬直差、ダメージ、アーマーブレイク・アーマーを追加しました。作り直すためのファイルも zip の `tools/` に入れています。
+- 更新後の最初の起動で、傾向・推移の集計を一度作り直します（1試合 0.5 秒ほど）。
 
 ## Downloads / ダウンロード
 

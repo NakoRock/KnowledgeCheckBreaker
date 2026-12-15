@@ -3,6 +3,8 @@ tools/raw_en/*.txt（同じ並びの英語の技名）があれば、各技に n
 tools/raw_cmd/*.txt（同じ並びのコマンド。extract_commands.js で作る）があれば、各技に cmd を付ける。
 tools/raw_frames/*.txt（同じ並びの 持続|硬直|ヒット|ガード|持続の内訳。extract_frames.js で作る）があれば、
 各技に active / recovery / hit / block と、全体F（total。持続の終わり＋硬直＋着地後）を付ける。
+tools/raw_props.txt（キャラごとに1行。extract_props.js で作る）があれば、各技に damage（ダメージ）と、
+備考から armor_break（アーマーブレイク属性）・armor（その技自身のアーマー: hits 回数、from-to 有効なF）を付ける。
 
   python tools/build_framedata.py
 
@@ -22,6 +24,7 @@ RAW_DIR = os.path.join(HERE, "raw")
 RAW_EN_DIR = os.path.join(HERE, "raw_en")  # 英語版ページの技名（raw と同じ並び。1行目にrawのハッシュ）
 RAW_CMD_DIR = os.path.join(HERE, "raw_cmd")  # コマンド（raw と同じ並び。1行目にrawのハッシュ）
 RAW_FRAMES_DIR = os.path.join(HERE, "raw_frames")  # 持続・硬直・硬直差（raw と同じ並び。1行目にrawのハッシュ）
+RAW_PROPS = os.path.join(HERE, "raw_props.txt")  # ダメージ・アーマーブレイク・アーマー（キャラごとに「slug|技数|raw のハッシュ:技,技,…」）
 OUT = os.path.join(HERE, "..", "analyzer", "framedata.json")
 SOURCE = "https://www.streetfighter.com/6/ja-jp/character/<slug>/frame"
 
@@ -143,6 +146,43 @@ def load_frames(slug: str, raw_head: str, n: int):
     return _load_aligned(RAW_FRAMES_DIR, slug, raw_head, n, "動作フレーム")
 
 
+_PROPS = None
+
+
+def load_props(slug: str, raw_head: str, n: int):
+    """raw_props.txt の slug の行。各技 = ダメージ（* = 条件つき）＋ B（アーマーブレイク）＋ A回数[@開始-終了]（その技のアーマー）。"""
+    global _PROPS
+    if _PROPS is None:
+        _PROPS = {}
+        if os.path.exists(RAW_PROPS):
+            with open(RAW_PROPS, encoding="utf-8") as f:
+                for line in f:
+                    if ":" in line:
+                        head, body = line.strip().split(":", 1)
+                        _PROPS[head.split("|")[0]] = (head, body.split(","))
+    if slug not in _PROPS:
+        return None
+    head, items = _PROPS[slug]
+    _, cnt, h = head.split("|")
+    if int(cnt) != n or len(items) != n or h != raw_head.lstrip("# ").split("|")[3]:
+        print(f"ダメージ・アーマーの並びが raw と一致しないため使いません: {slug}")
+        return None
+    out = []
+    for it in items:
+        m = re.fullmatch(r"\*?(\d+)?[^AB]*(B)?(?:A(\d+)(?:@(\d+)-(\d+))?)?", it)
+        p = {}
+        if m and m.group(1):
+            p["damage"] = int(m.group(1))
+        if m and m.group(2):
+            p["armor_break"] = True
+        if m and m.group(3):
+            p["armor"] = {"hits": int(m.group(3))}
+            if m.group(4):
+                p["armor"].update({"from": int(m.group(4)), "to": int(m.group(5))})
+        out.append(p)
+    return out
+
+
 def build():
     chars = {}
     for slug, (cid, en) in SLUGS.items():
@@ -162,6 +202,7 @@ def build():
         en_names = load_en_names(slug, head, len(lines))
         cmds = load_commands(slug, head, len(lines))
         frames = load_frames(slug, head, len(lines))
+        props = load_props(slug, head, len(lines))
         moves = []
         for i, (cat, name, st) in enumerate(lines):
             startup = parse_startup(st)
@@ -182,6 +223,8 @@ def build():
                     mv["total"] = total
                 if land is not None:
                     mv["landing"] = land
+            if props:
+                mv.update(props[i])
             if ok:
                 mv["resource"] = resource_of(cat, name)
                 mv["reach"] = default_reach(cat, name, startup)
@@ -192,7 +235,8 @@ def build():
     out = {
         "source": SOURCE,
         "note": "発生・持続・硬直・硬直差はCAPCOM公式サイトのフレームデータ（クラシック操作）。total = 持続の終わり＋硬直（＋着地後）。"
-                "reach は公式データに無いため種類ごとの概算値。",
+                "reach は公式データに無いため種類ごとの概算値。"
+                "damage・armor_break・armor は公式のダメージと備考（アーマーブレイク属性・アーマー判定）から。",
         "built_from": sorted(os.listdir(RAW_DIR)),
         "characters": chars,
     }

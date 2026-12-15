@@ -1,4 +1,4 @@
-# Knowledge Check Breaker v1.2.1
+# Knowledge Check Breaker v1.3.0
 **Pass every knowledge check — no frame data homework required.**
 A missed-punish and frame-trap finder for Street Fighter 6 replays.
 
@@ -16,8 +16,14 @@ Play back a match replay and this tool lists:
 - **Missed punishes**: moments where a guaranteed punish was possible but you didn't take it (with the move that would have worked and the distance)
 - **Gaps in the opponent's pressure**: moments where you could have interrupted but blocked, and moments where you mashed into a frame trap
 - **Taking your turn**: after the opponent's string ended minus (but with no guaranteed punish), whether you pressed a move that reaches and beats their fastest button
+- **Reads**: after a move that leaves the opponent minus on block, did they stop, or continue with a special/super cancel or the next hit of a target combo? If they stop you should press; if they continue you should block (and punish if the follow-up is minus). Shows how each of these reads went
+- **Reactable moments**: moves you could have stopped with a button after seeing them start (including cancels and follow-ups), and moments where Drive Impact pressed on reaction was guaranteed. Shows how many frames you had to press (the window) and whether a human can react in that time
 - **Mashing while minus**: the opposite — the opponent's string ended with them plus, yet you pressed a button. Also summarized per opponent move, so you learn which moves are plus on block
 - **Your offense**: moments where you got hit after the opponent blocked your attack — you got punished, your string had a gap, or you pressed while minus. With the damage you took
+- **Getting hit**: moments where the opponent's attack started hitting you (later hits of a combo are not counted), with the cause (thrown, beaten during startup, whiff punished, hit on wake-up, hit in the air, …). When it is the same moment as one of the tables above, what to do is shown too
+- **Timeline**: all of the above laid out along each round, one lane per type. Click a marker to play that moment and see the cause and what to do
+- **Trends**: across matches — causes of getting hit, the opponent moves that hit you most, and how your missed-punish rate and times hit change
+- **Training list**: the moments you missed, grouped per opponent move and sorted by how often you missed them (also saved as JSON for a Training Mode mod)
 - Press **▶** on a row and the replay running in SF6 jumps to just before that moment
 - With recording turned on, press **🎬** to watch that moment on video (needs ffmpeg; frame stepping and slow motion)
 
@@ -123,6 +129,7 @@ With a gap of N frames, any move with startup ≤ N that reaches in time would h
 
 Besides cancel-based strings, re-pressed strings (e.g. jab, jab → crouching MK) are judged for gaps up to 10 frames (marked "(re-press)").
 Re-pressed strings where **you** were plus are judged under "Taking your turn" below instead (it was your turn, not theirs).
+When the opponent was plus and the gap only exists because **they delayed** the next button (pressed at once, it could not be interrupted), it is marked "**Delayed (a read)**" and listed only under "All pressure gaps" (interrupting is a read, so it is not in what-to-do, the training list or the timeline).
 
 ### Taking your turn
 When the opponent's string (normals, or normals cancelled into a special) ends and you are plus but have no guaranteed punish
@@ -138,6 +145,61 @@ At +a frames against an opponent whose fastest move is o frames, a move with sta
 
 This is not a guarantee like a punish: invincible reversals, parries, backdashes and jumps can still beat you.
 The opponent's fastest move comes from the official frame data (normals and throws only; counters and follow-ups are not counted).
+
+### Reads (cancels and target combos)
+After a move that leaves them minus on block (a jab, say), the opponent has two choices:
+
+- **Stop** → you are plus. Pressing a button wins
+- **Continue** (cancel into a special or super, or the next hit of a target combo) → the gap is too short, so your button gets caught. If the follow-up is minus on block, blocking gets you a punish
+
+Example: jab ×3 → light Jinrai Kick. Press and Jinrai beats you; block and you can punish Jinrai. Target combos work the same way: skip the next hit and they lose to your button, do it and they win.
+
+The "Reads" table in the report lists these moments.
+
+- **They continued**: a gap in their pressure that is too short to interrupt (a frame trap), where the move before it would have left you plus had they stopped.
+  Results: **Lost the read (your button got caught)**, **Won the read (blocked)** (when the follow-up is punishable), **Blocked (still their turn)**, **Got hit**.
+  The note shows "Blocked, X leaves them −N F (punish with Y)" and "Had they stopped: you +N F"
+- **They stopped**: they stopped after a move they (that character) have continued from — in this match or in another recorded match.
+  Results: **Won the read (took your turn)**, **Waited (they stopped)**, **Lost the exchange**. These go into the "read" training item instead of "take your turn"
+- **Delayed (a read)** moments from the gaps table are listed here too
+- Per opponent move: how often they stopped, what they continued into, reads won/lost, and their tendency this match (3+ times; e.g. "Mostly continues → block")
+- "Advantage if they stopped" is measured in this match (or official frame data). "Advantage after blocking the follow-up" is the value measured right there, then official frame data, then the same string blocked at a similar distance in this match
+- Only choices that actually appear in your captures are used; unseen cancels or follow-ups are never guessed. Follow-ups from specials (e.g. Jinrai Kick's extra inputs) and cancels into command grabs are not included
+- Only "pressed and got caught" counts as a lost read (pressing the right read but losing the exchange, or not blocking, don't)
+
+### Reactable moments
+Shows **how many frames after the opponent's move started you could still press in time (the window)**.
+A gap in a string doesn't mean you can react to it (e.g. cr.MK cancelled into Drive Rush → HP: you can't see the HP start and press a jab in time).
+On the other hand, slow moves (e.g. Akuma's f+MP) and cancelled or follow-up specials can sometimes be stopped after you see them.
+
+**How fast can people react?** Roughly 15–20 game frames from the move showing on screen to your button press
+(the reaction itself is about 9–15F, plus display and input lag; shorter if you're waiting for it, longer if you don't know what's coming). The window is graded like this:
+
+| Window | Shown as |
+|---|---|
+| 22F or more | Easy on reaction |
+| 18–21F | Reactable |
+| 15–17F | Hard (if you're waiting for it) |
+| 14F or less | Not on reaction (not listed) |
+
+For online matches (Live edition captures) each threshold is 2F stricter for network delay. Both can be changed in `punish_config.json` (`reaction_frames`, `reaction_live_extra`).
+
+- **Could stop it with a button on reaction**: your move would hit and reach before the opponent's hitbox comes out (or their projectile appears). Among options in the same grade, normals that need no meter are shown first
+- **Drive Impact on reaction was guaranteed**: Drive Impact pressed after seeing the opponent's special (including cancels and follow-ups) would hit, and reach, before they finish the move. Assumptions:
+  - Drive Impact hits 26F after you press it and armors up to 2 hits (3+ hits, or getting hit instead of blocking, means it isn't guaranteed)
+  - Armored hits include the ones you actually blocked **and the ones that would have hit you if you had pressed it** (the opponent's hitbox reached your hurtbox)
+  - Hits absorbed by armor delay it by their hitstop, estimated from the hitstop of your actual block
+  - Its reach is learned from the impacts that hit in your matches (2.4 until learned; fix it with `impact_reach`)
+  - You need at least 1 Drive bar and must not be in Burnout
+  - **Moments where Drive Impact would still lose are not listed** (using the damage and notes in the official frame data):
+    - an armored hit has the **armor break** property
+    - the damage taken through armor (recoverable / white damage) would KO you (several hits of one move count as that move's damage, i.e. the total of all hits)
+    - the opponent's move has **its own armor** when the impact hits (e.g. Gladius, Phalanx; if the notes don't say which frames, armor is assumed until its active frames end)
+  - Further cancels to escape are not considered. Airborne opponents (anti-airs) are not covered
+  - Moments with a regular punish are left to the punish table
+  - If you hit the opponent with something else before they finished the move, it is shown as "**Stopped it another way**" (a success)
+- Gap rows also get "On reaction: Reactable (19F window)" or "Not on reaction". A gap you can't react to is one you have to interrupt on a read
+- They also appear in the timeline's "Reaction" lane and in the training list as **Stop on reaction** and **Impact on reaction**
 
 ### Mashing while minus
 The opposite of taking your turn: the opponent's string ended with them plus (or even), so it was their turn, yet you pressed a button
@@ -169,10 +231,77 @@ Listed largest damage first, with a total of the damage you lost this way. Momen
 
 The Frames column is from your side (e.g. "You -3F"). Pressing a Super is not counted. Being interrupted by an invincible reversal counts too, since the tool can't tell invincibility apart.
 
+### Getting hit
+Moments where the opponent's attack **started** hitting you (later hits of a combo and hits while knocked down are not counted). Causes:
+
+- **Same moment as a table above**: got punished, string interrupted, pressed while minus, follow-up too slow, hit in a gap of a string, mashed while minus and got beaten, lost while taking your turn.
+  Then **what to do** from that table is shown too (the interrupt you had, the move that wins, block, …)
+- **Classified from your state when hit**: thrown, Drive Impact, wake-up, in the air, **jump-in (no anti-air; only moves the opponent started in the air, not rising moves like Shoryuken)**, trade, beaten during startup, your move lost, whiff punished,
+  hit after your move was blocked, guard broken (mix-up), while parrying, while dashing, projectile, neutral.
+  These say what happened, not what you should have done (the right answer depends on the situation)
+
+The situation column also shows counter hits, the corner, Burnout and whether the opponent came in with Drive Rush.
+
+### Timeline
+The top of each report shows every moment along the time of each round.
+
+- One lane per type (Damage, Punish, Interrupt, Your turn, Mashing, Offense, Reads, Reaction). Toggle types with the buttons above (saved).
+  Untick "Show successes too" to hide successful punishes, interrupts and turns (✓)
+- Gray lines are health (solid: you, dashed: opponent)
+- **Moments within 1 second of each other are treated as one group** (e.g. getting hit in a gap = an Interrupt and a Damage moment). A white bar on top marks several moments at the same time;
+  markers of the same type that overlap show a count
+- Click a marker to **play that moment on video**, with the cause and what to do above the video (without a recording, the details are shown below). Moments of the same group are listed together.
+  Next / previous in the player (N / P) walks through the visible moments in time order
+- Getting-hit moments play 2 seconds before and after (`video.damage_lead_seconds` / `damage_after_seconds`)
+
 ### Excluding moves
 In the "Punish options" table of a report, untick "Use" to remove a move from punish/interrupt/turn-taking candidates
 (this applies to your own moves; the opponent's moves used for "Mashing while minus" are not affected).
 The setting is per character and applies to all reports (only works in reports opened through the watcher).
+
+## Trends and training list
+Open it with "Trends →" at the top of the report list or a report (only through `start_watch.bat`). Analyzed matches are stored in
+`KnowledgeCheckBreaker/analyzer/match_history.json`; on the first start, earlier captures are added too (about 0.5 s each).
+
+- **Missed-punish rate and times hit over time**: a dot per match and a 5-match average line
+- **How you get hit**: count, share and average damage per cause, the opponent moves that hit you most, and per opponent character
+- **Reads (by opponent move)**: per opponent character and move, how often they stopped or continued (and into what), and reads won/lost
+- Filter by your character, the opponent and the range (last 10 / 30 / 100 matches or all)
+- **Only online matches and replays are counted** (not CPU or Training; change with `trend_sources`)
+- **Which side is you**: the side whose name matches `my_names`. Captures without names (live captures etc.) use **the characters you play**
+  (characters from matches identified by name, and characters that appear in 25% or more of all matches). Mirror matches can't be decided and are skipped.
+  Set `my_characters` to character numbers to decide it yourself (e.g. Ken = `[10]`; the numbers are the keys of `framedata.json`)
+
+### Training list
+Missed moments grouped by "opponent character × opponent move" (interrupts: "move → next move"), most-missed first.
+Types: **punish, interrupt, take your turn, don't mash (block), read, stop on reaction, impact on reaction**, and **getting hit** the same way by the same move twice or more.
+
+The same list is written as JSON (`kcb_training_list.json`) to the reports folder and SF6 `reframework/data`, so a Training Mode mod can read it with
+`json.load_file("kcb_training_list.json")`. Moves also carry the game's internal number (`opp_action_id`) and name (`opp_action_internal`).
+
+```json
+{
+  "format": "kcb_training_list", "version": 1,
+  "items": [{
+    "id": "punish-10-2-903", "type": "punish",
+    "my_char_id": 10, "opp_char_id": 2, "opp_char": "Luke",
+    "opp_action_id": 903, "opp_action_internal": "SPA_...", "opp_move": "Heavy Flash Knuckle",
+    "situation": {"advantage": 12, "distance": 1.85},
+    "answer": {"move": "Crouching Medium Punch (6F)", "fastest": "Standing Light Punch (4F)"},
+    "stats": {"chances": 5, "success": 1, "missed": 4, "last_seen": "2026-12-15 13:41:03"},
+    "examples": [{"report": "sf6punish_....html", "capture": "sf6punish_....json", "round": 0, "stage_timer": 1234}]
+  }]
+}
+```
+
+- `type`: `punish` / `interrupt` (with `next_action_id`, `situation.gap_frames`) / `turn` / `block` (`answer.opp_beats_with` = the opponent move that wins) / `read` (below) / `react` (stop on reaction; `answer.move` = the move to press) / `impact` (Drive Impact on reaction; `answer.move` = `"DRIVE_IMPACT"`) / `defense` (`situation.cause`)
+- `react` and `impact` come with `situation.reaction_window` (frames after the opponent's move starts that you can still press) and `situation.after_cancel` (whether it was a cancel or follow-up)
+- `read` is the stop-or-continue choice after `opp_action_id`: `followups` (what they continued into: `action_id`, `internal`, `move`, `count`, `gap_frames`, `block_advantage` = your advantage after blocking it),
+  `followup_moves` (names of moves they have continued into), `opp_choices` (`stopped` / `continued` counts), `kind` (`cancel` / `tc`),
+  `situation.advantage` (your advantage if they stop), `answer.if_stopped` (the move that wins if they stop), `answer.if_continued` (`"guard"`), `answer.punish` (punish for the follow-up).
+  A Training Mode mod can have the dummy randomly stop after `opp_action_id` or continue into a `followups` move
+- `situation.advantage` is your frame advantage; `distance` is center-to-center (2.0 ≈ one Training Mode grid square)
+- `examples`: up to 5, newest first (`stage_timer` is the frame number inside the capture)
 
 ## Reviewing moments on video (optional)
 Set `enabled` under `video` in `punish_config.json` to `true` and the screen is recorded with **ffmpeg** while a match is being captured
@@ -196,7 +325,7 @@ SF6 doesn't need to be running.
   If it records black, switch SF6 to borderless/windowed, or set `video.capture` to `"monitor"`.
 - No audio is recorded.
 - When a match isn't saved (quit midway, reviewed with ▶, replay already saved), its recording is deleted automatically.
-- **Only the moments shown in the report are kept**, with a few seconds around each (rows of the punish, gap, turn, mashing and offense tables; nearby moments are joined).
+- **Only the moments shown in the report are kept**, with a few seconds around each (rows of the punish, gap, turn, reads, reaction, mashing, offense and getting-hit tables; 2 seconds each side for getting hit; nearby moments are joined).
   They are cut without re-encoding, so there's no quality loss and it takes seconds; the full-match recording is then deleted.
   Rows that only appear in "All blocks" get 🎬 only if they fall inside a kept part. Set `video.clips` to `false` to keep whole matches.
 - Videos are stored in `KnowledgeCheckBreaker/analyzer/reports/videos/`; only the newest `video.keep` matches (default 30) are kept.
@@ -269,16 +398,21 @@ The following may not be measured, or may be measured incorrectly, and tend to s
 | `turn_min_advantage` | Smallest advantage (frames) shown in the "Taking your turn" table (default 1). Smaller ones stay in the full list |
 | `turn_opponent_startup` | Override the opponent's fastest move startup used for taking your turn (default: from frame data, usually 4) |
 | `mash_max_delay` | Presses within this many frames after blockstun count as mashing while minus (default 6). Also used for "Pressed while minus" on offense |
+| `reaction_frames` | Reaction windows for "Reactable moments" (default `{"easy": 22, "ok": 18, "hard": 15}`). Windows shorter than `hard` are not listed |
+| `reaction_live_extra` | Frames added to those for online matches (Live edition; default 2, for network delay) |
+| `impact_reach` | Drive Impact reach (center-to-center) used for "Drive Impact on reaction". 0 (default) = learned from impacts that hit in your matches (2.4 until learned) |
 | `jump_lead_frames` | How many frames before the scene ▶ jumps to (default 90 = 1.5 s) |
 | `server_port` | Report server port (default 8765) |
 | `open_browser_after_match` | `true` = also bring the browser to the front after matches recorded while you play (default `false`: the game keeps focus) |
-| `video` | Recording (see "Reviewing moments on video"). `enabled` record / `sources` which matches (`replay`, `online`, `offline` = CPU & Training) / `capture` `window` (SF6 window only) or `monitor` (whole monitor) / `window_exe` executable name of the window / `clips` `true` = keep only the moments / `keep` matches to keep / `quality` lower = better (20-32) / `encoder` `auto`, `nvenc`, `amf`, `qsv`, `x264` / `monitor` display number / `offset_ms` display delay correction / `lead_seconds`, `after_seconds` how long before/after the moment 🎬 plays |
+| `video` | Recording (see "Reviewing moments on video"). `enabled` record / `sources` which matches (`replay`, `online`, `offline` = CPU & Training) / `capture` `window` (SF6 window only) or `monitor` (whole monitor) / `window_exe` executable name of the window / `clips` `true` = keep only the moments / `keep` matches to keep / `quality` lower = better (20-32) / `encoder` `auto`, `nvenc`, `amf`, `qsv`, `x264` / `monitor` display number / `offset_ms` display delay correction / `lead_seconds`, `after_seconds` how long before/after the moment 🎬 plays / `damage_lead_seconds`, `damage_after_seconds` the same for getting-hit moments (2 s each) |
+| `my_characters` | Your character numbers (e.g. `[10]` = Ken), used to decide your side in captures without names. Empty = guessed from the characters you play |
+| `trend_sources` | Matches used for trends and the training list (default `["online", "replay"]`; add `"offline"` for CPU and Training) |
 
-Measured data is stored in `analyzer/learned_moves.json` and excluded moves in `analyzer/excluded_moves.json`.
-Keep these two files and `punish_config.json` when updating to carry over your data.
+Measured data is stored in `analyzer/learned_moves.json`, excluded moves in `analyzer/excluded_moves.json` and match history in `analyzer/match_history.json`.
+Keep these files and `punish_config.json` when updating to carry over your data.
 
 ## Frame data
-`analyzer/framedata.json` was built from the official frame data on streetfighter.com (as of 2026-12-12, commands retrieved 2026-12-14; English and Japanese move names, startup and commands).
+`analyzer/framedata.json` was built from the official frame data on streetfighter.com (as of 2026-12-12, commands retrieved 2026-12-14, damage and the armor break / armor notes retrieved 2026-12-15; English and Japanese move names, startup and commands).
 Move names and frame data belong to CAPCOM. See `KnowledgeCheckBreaker/tools/README_tools.md` for updating after balance patches.
 
 ## Credits / references

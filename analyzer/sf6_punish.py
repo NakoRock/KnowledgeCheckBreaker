@@ -26,7 +26,7 @@ import webbrowser
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 APP_NAME = "Knowledge Check Breaker"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "punish_config.json")
@@ -451,8 +451,13 @@ class BlockEvent:
     option_count: int = 0
     # 連携の隙間（相手が攻撃を続けたまま、ガード硬直が明けてから次の攻撃が当たるまで）
     gap_frames: int | None = None     # 隙間のF数（発生がこれ以下の技なら割り込める）
+    gap_delay: int | None = None      # 出し直し: 相手が動けるようになってから次の技を出すまでのF数（遅らせた分）
     gap_hit: bool = False             # 次の攻撃を被弾した（ガードではなく）
     gap_pressed: bool = False         # 隙間で自分が技を出していた
+    gap_pressed_any: bool = False     # 隙間で自分が技・投げ・SA のどれかを出していた（読み合いの判定用）
+    gap_thrown: bool = False          # 隙間の後の攻撃が投げ（コマンド投げ）だった
+    gap_contact_st: int | None = None # 隙間の後の攻撃が当たった（ガードした）stage_timer
+    gap_react: object = None          # 隙間の後の攻撃を見てから止められたか（ReactEvent。余裕F・段階）
     gap_outcome: str | None = None    # interruptible / crushed / trap / trap_crushed / unverified / interrupted
     next_action: int | None = None    # 隙間の後に当たった相手の技
     next_move_name: str | None = None
@@ -500,6 +505,16 @@ class BlockEvent:
     atk_outcome: str | None = None     # punished（確反を取られた）/ interrupted（連携に割り込まれた）/ minus_press（不利で技を振った）/ slow_followup（出し直しが遅れた）
     atk_damage: int | None = None
     atk_counter: bool = False
+    # 読み合い（相手が「止める」か「キャンセル・ターゲットコンボで続ける」かを選べた場面。find_reads() で決める）
+    read_kind: str | None = None      # cancel（必殺技・SAへのキャンセル）/ tc（ターゲットコンボの次の段）/ delay（遅らせ）
+    read_outcome: str | None = None   # crushed / blocked / hit / took / traded / waited / delayed（READ_OUTCOME_JA）
+    read_result: str | None = None    # won / lost / even
+    read_to_names: list = field(default_factory=list)  # 相手が続けた技（止めた場面では、この試合で続けたことのある技）
+    read_stop_adv: int | None = None  # 相手が止めたときの自分の有利F
+    read_cont_adv: int | None = None  # 続けた技をガードしたときの自分の有利F
+    read_reward: str | None = None    # 続けた技をガードしたときの確反
+    read_after: str | None = None     # 続けた技をガードしたあと: punished / missed / safe / continued
+    read_note: str = ""
 
 
 def _act_name(rep: Replay, p: dict):
@@ -594,7 +609,10 @@ def _measure_gap(rep: Replay, frames: list, ev: "BlockEvent", def_free: int, pre
     ev.gap_frames = frames[press_at].stage_timer - frames[def_free].stage_timer
     ev.gap_hit = _got_hit(rep, frames[press_at - 1].p[defender], frames[press_at].p[defender])
     ev.gap_pressed = any(_is_busy(rep, f.p[defender]) for f in frames[def_free:press_at + 1])
+    ev.gap_pressed_any = ev.gap_pressed or any(_act_name(rep, f.p[defender]) in PRESS_ACT_ST for f in frames[def_free:press_at + 1])
+    ev.gap_thrown = ev.gap_hit and any(_act_name(rep, f.p[defender]) == "HOLD" for f in frames[press_at:press_at + 3])
     ev.next_action = frames[press_at].p[atk].get("action_id")
+    ev.gap_contact_st = frames[press_at].stage_timer
     _measure_positions(frames, ev, def_free, press_at, defender)
 
 
@@ -968,6 +986,9 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
         if pressured:
             ev.outcome = "pressure"
             ev.note = L("相手の連携が継続（確反ではない）", "Opponent continued pressure (not a punish)")
+            if blocked_action is not None and atk_free is None:
+                # 相手は動けるようにならないまま次の技へつないだ（チェーン・キャンセル）: 「相手の技」はガードした技
+                ev.attacker_action = blocked_action
             _measure_gap(rep, frames, ev, def_free, press_at, defender)
             events.append(ev)
             i = def_free
@@ -1005,6 +1026,12 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
             # 技の出し直し（小P刻み→中足など）: ガード硬直が明けてから次の技が当たるまでを隙間として測る
             ev.gap_link = True
             _measure_gap(rep, frames, ev, def_free, link_at, defender)  # 位置は link_at まで記録（atk_free までを含む）
+            for k in range(atk_free, link_at + 1):
+                a_k = frames[k].p[atk]
+                if (_act_name(rep, a_k) or "") in LEARN_BUSY and \
+                        (k == atk_free or frames[k - 1].p[atk].get("action_id") != a_k.get("action_id")):
+                    ev.gap_delay = k - atk_free  # 相手が動けるようになってから次の技を出すまで
+                    break
             if atk_free <= def_free:
                 # 防御側が固まっている間に相手が出し直した: 自分の行動は次の技が当たるまでで見る
                 ev.defender_did = _summarize_actions(rep, frames[def_free:link_at + 1], defender)
@@ -1243,6 +1270,9 @@ class LearnedDB:
         # キャラID → {技ID: {"t": {全体F: 回数}, "r": {ゲージ消費: 回数}, "s": {発生F: 回数}}}（技を出すたびに記録。派生・連携の途中で出た技も含む）
         # 全体F = 技を出した瞬間の margin_frame（公式の「持続の終わり＋硬直」と同じ）
         self.starts: dict = {}
+        # キャラID → {技ID X: {技ID Y: {"n": 回数, "k": "cancel"/"tc"}}}（X をガードさせてから Y に続けて打ち返しを潰せた連携。読み合いの判定用）
+        self.reads: dict = {}
+        self.read_files: list = []
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
@@ -1253,6 +1283,8 @@ class LearnedDB:
                     # 読み取りに失敗した表（全部 BAS_STD_Loop など）は捨てる
                     self.names = {c: t for c, t in (raw.get("names") or {}).items() if valid_name_table(t)}
                     self.starts = raw.get("starts") or {}
+                    self.reads = raw.get("reads") or {}
+                    self.read_files = list(raw.get("read_files") or [])
             except (OSError, ValueError):
                 pass
 
@@ -1287,6 +1319,23 @@ class LearnedDB:
             cid = rep.char_id(side)
             if isinstance(names, dict) and valid_name_table(names) and cid is not None:
                 self.names.setdefault(str(cid), {}).update({str(int(k)): str(v) for k, v in names.items()})
+
+    def add_reads(self, key: str, char_id, pairs) -> None:
+        """読み合いの連携（X → Y）を記録する。同じ記録（key）は1回だけ数える。"""
+        if not self.path or key in self.read_files or char_id is None:
+            return
+        tbl = self.reads.setdefault(str(char_id), {})
+        for x, y, kind in pairs:
+            if x is None or y is None:
+                continue
+            row = tbl.setdefault(str(x), {}).setdefault(str(y), {"n": 0, "k": kind})
+            row["n"] += 1
+        self.read_files.append(key)
+
+    def read_conts(self, char_id) -> dict:
+        """X(int) → {Y(int): (回数, 種類)}。"""
+        return {int(x): {int(y): (r["n"], r.get("k") or "cancel") for y, r in ys.items()}
+                for x, ys in (self.reads.get(str(char_id)) or {}).items()}
 
     def startups(self, char_id) -> dict:
         """技ID(int) → 実測した発生F（毎回同じ発生のものだけ）。"""
@@ -1362,7 +1411,7 @@ class LearnedDB:
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"version": LEARNED_DB_VERSION, "files": self.files[-2000:], "chars": self.chars, "names": self.names,
-                       "starts": self.starts}, f, ensure_ascii=False)
+                       "starts": self.starts, "reads": self.reads, "read_files": self.read_files[-2000:]}, f, ensure_ascii=False)
         os.replace(tmp, self.path)
 
 
@@ -2120,6 +2169,7 @@ GAP_EN = {
     "trap_crushed": "Mashed into trap",
     "unverified": "Needs check",
     "interrupted": "Interrupted",
+    "delayed": "Delayed (a read)",
 }
 GAP_JA = {
     "interruptible": "割り込めた",
@@ -2128,6 +2178,7 @@ GAP_JA = {
     "trap_crushed": "暴れて潰された",
     "unverified": "要確認",
     "interrupted": "割り込み成功",
+    "delayed": "遅らせ（読み合い）",
 }
 
 
@@ -2143,6 +2194,17 @@ def judge_gap(ev: BlockEvent, options: list) -> None:
     fast, reach_ok, usable = _options_in_window(ev, options, c)
     ev.option_count = len(usable)
     ev.best_option = ev.fastest_option = None
+    if usable and ev.gap_link and ev.gap_delay and ev.advantage is not None and ev.advantage <= 0 \
+            and not (ev.gap_pressed and ev.gap_hit):
+        fastest_gap = c - ev.gap_delay
+        if fastest_gap <= 0 or not _options_in_window(ev, options, fastest_gap)[2]:
+            # 相手が有利で、遅らせて出したから隙間が空いただけ（最速で出されたら割り込めない）: 割り込むかは読み合い
+            plain = [o for o in usable if o.resource is None] or usable
+            ev.best_option = ev.fastest_option = opt_label(min(plain, key=lambda o: (o.startup, -o.max_distance)))
+            ev.gap_outcome = "delayed"
+            ev.note = L(f"相手 {-ev.advantage:+d}F。最速で出されたら割り込めない（相手が {ev.gap_delay}F 遅らせたので隙間 {c}F）",
+                        f"Opponent was {-ev.advantage:+d}F; pressed at once it can't be interrupted (they delayed {ev.gap_delay}F, leaving a {c}F gap)")
+            return
     if usable:
         plain = [o for o in usable if o.resource is None] or usable
         prio = {"N": 0, "T": 1, "U": 2, "S": 3, "A": 4, "": 2}  # 同じ発生なら通常技を優先して表示
@@ -2426,6 +2488,994 @@ def mash_summary(events, include_zero: bool = False) -> list:
     return sorted(rows, key=lambda g: (-(g["crushed"] + g["lucky"]), -g["n"]))
 
 
+# ---------------------------------------------------------------------------
+# 読み合い: ガードされると相手が不利な技 X から、相手は「止める」か「続ける」を選べる。
+#   止める → 自分の番（打ち返せば勝つ）／ 続ける（必殺技へのキャンセル・ターゲットコンボの次の段）→ 打ち返しは潰される
+#   （続けた技がガードされて不利なら、ガードしていれば確反）。
+# 続けた場面は「隙間はあるが間に合う技がない（フレームトラップ）」として測れているので、その手前の技 X が
+# 止めれば自分の有利になる技なら読み合いの場面とする。止めた場面は、同じ試合で相手が X から続けたことのある技に限る
+# （記録に出た相手の選択だけを使い、出していない派生・キャンセルを推測はしない）。
+# ---------------------------------------------------------------------------
+
+READ_KIND_JA = {"cancel": "キャンセル", "tc": "ターゲットコンボ", "delay": "遅らせ"}
+READ_KIND_EN = {"cancel": "Cancel", "tc": "Target combo", "delay": "Delay"}
+READ_OUTCOME_JA = {
+    "crushed": "読み負け（打ち返しを狩られた）",
+    "blocked": "読み勝ち（ガード）",
+    "blocked_safe": "ガード（相手の番が続く）",
+    "hit": "被弾",
+    "took": "読み勝ち（打ち返し成功）",
+    "traded": "打ち返し負け",
+    "waited": "様子見（相手は止めた）",
+    "delayed": "遅らせ（読み合い）",
+}
+READ_OUTCOME_EN = {
+    "crushed": "Lost the read (your button got caught)",
+    "blocked": "Won the read (blocked)",
+    "blocked_safe": "Blocked (still their turn)",
+    "hit": "Got hit",
+    "took": "Won the read (took your turn)",
+    "traded": "Lost the exchange",
+    "waited": "Waited (they stopped)",
+    "delayed": "Delayed (a read)",
+}
+# read_result: won = 読み勝ち（止めた相手に打ち返した・続けた技をガードして確反のチャンス）/ lost = 読み負け（打ち返して潰された）/
+#              even = どちらでもない（続けた技がガードで相手有利・様子見・ガードしていなかった・打ち返す読みは合っていたが技で負けた）
+READ_ROLE = {"crushed": "continued", "blocked": "continued", "blocked_safe": "continued", "hit": "continued",
+             "took": "stopped", "traded": "stopped", "waited": "stopped", "delayed": "delayed"}
+READ_NEAR_DISTANCE = 0.6   # 続けた技の有利Fを別の場面から借りるとき、距離の差がこれ以内の場面だけ使う
+_SPECIAL_PREFIX = ("SPA", "SPB", "SPC", "SAA", "CAA", "SA_", "CA_", "SA1", "SA2", "SA3")
+_TC_RE = re.compile(r"_(TC\d*|2ND|3RD)(?=_|$)", re.I)
+
+
+def read_outcome_label(code: str | None, ev=None) -> str:
+    if code == "blocked" and ev is not None and ev.read_result != "won":
+        code = "blocked_safe"
+    return (READ_OUTCOME_JA if LANG == "ja" else READ_OUTCOME_EN).get(code, code or "-")
+
+
+def _fd_block_adv(m: dict | None) -> int | None:
+    """公式フレームデータのガード時の硬直差（数字だけのとき）。"""
+    if not m:
+        return None
+    s = str(m.get("block") or "").replace("※", "").replace("+", "").strip()
+    return int(s) if re.fullmatch(r"-?\d+", s) else None
+
+
+def _read_kind(x_aid, y_aid, internal: dict, fd_of) -> str | None:
+    """X → Y（相手が止めずに続けた）が、必殺技・SA へのキャンセルか、ターゲットコンボの次の段か。
+    通常技（特殊技・ターゲットコンボの途中の段を含む）から続けたものだけ。必殺技からの派生は扱わない。"""
+    xi, yi = (internal.get(x_aid) or "").upper(), (internal.get(y_aid) or "").upper()
+    xm, ym = fd_of(x_aid), fd_of(y_aid)
+    x_normal = (xi.startswith("ATK_") and not xi.startswith("ATK_CTA")) or (xm is not None and xm.get("cat") in ("N", "U"))
+    if not x_normal or (xm is not None and xm.get("cat") in ("S", "A", "T")):
+        return None
+    if _TC_RE.search(yi) or (ym is not None and ">" in (ym.get("cmd") or "") and ym.get("cat") in ("N", "U")):
+        return "tc"
+    if yi.startswith(_SPECIAL_PREFIX) or (ym is not None and ym.get("cat") in ("S", "A")):
+        return "cancel"
+    return None
+
+
+def _fastest_plain(options: list, window: int):
+    """発生が window F 以下の、ゲージ不要の技で一番速いもの（距離は見ない）。"""
+    fast = [o for o in options if o.startup <= window and o.resource is None and o.kind != "throw"]
+    if not fast:
+        return None
+    prio = {"N": 0, "T": 1, "U": 2, "S": 3, "A": 4, "": 2}
+    return min(fast, key=lambda o: (o.startup, prio.get(o.category, 2), -o.max_distance))
+
+
+def find_reads(events: list, internal: dict, fd_of, options: list, known: dict | None = None, name=None) -> list:
+    """events（1人分・試合全体、時間順）に読み合いの場面を書き込む。
+    internal = 相手の action_id → 内部の技名、fd_of(aid) = 相手の技の公式フレームデータ（無ければ None）、
+    known = 過去の試合で相手キャラが続けた連携（LearnedDB.read_conts）、name(aid) = 相手の技の表示名。
+    戻り値は、この試合で相手が続けた連携 [(X, Y, 種類)]（LearnedDB.add_reads 用）。"""
+    # 止めた場面の有利F（実際にこの試合で測れたもの）
+    stop_advs: dict = {}
+    for e in events:
+        if e.outcome in ("not_punishable", "missed", "punished", "unverified") and e.advantage is not None \
+                and e.blocked_action is not None and e.turn_scanned:
+            stop_advs.setdefault(e.blocked_action, []).append(e.advantage)
+
+    def stop_adv(aid):
+        vals = sorted(stop_advs.get(aid) or [])
+        if vals:
+            return vals[len(vals) // 2]
+        b = _fd_block_adv(fd_of(aid))
+        return None if b is None else -b
+
+    def name_of(e, aid):
+        return e.next_move_name if aid == e.next_action and e.next_move_name else (f"#{aid}" if aid is not None else "?")
+
+    conts: dict = {}   # X → [(Y, Yの名前, 種類)]
+    cands = []
+    for i, e in enumerate(events):
+        if e.gap_outcome == "delayed":
+            e.read_kind, e.read_outcome, e.read_result = "delay", "delayed", "even"
+            e.read_to_names = [name_of(e, e.next_action)]
+            e.read_note = e.note
+            continue
+        if e.outcome != "pressure" or e.gap_link or not e.gap_frames or e.gap_outcome not in ("trap", "trap_crushed") \
+                or e.blocked_action is None or e.next_action is None or e.gap_thrown:
+            continue  # コマンド投げへのキャンセルは、打ち返しかガードかの読み合いではない（ジャンプ・バックステップで避けるもの）
+        kind = _read_kind(e.blocked_action, e.next_action, internal, fd_of)
+        sa = stop_adv(e.blocked_action) if kind else None
+        if sa is None or sa <= 0:
+            continue
+        e.read_kind, e.read_stop_adv = kind, sa
+        y = e.next_action
+        e.read_to_names = [name_of(e, y)]
+        conts.setdefault(e.blocked_action, []).append((y, e.read_to_names[0], kind))
+        # 続けた技をガードしたときの有利F: 次のガード（続けた技そのもの）で測れていればそれ
+        nxt = events[i + 1] if i + 1 < len(events) and events[i + 1].round == e.round else None
+        own = nxt if nxt is not None and not e.gap_hit and y in (nxt.blocked_action, nxt.attacker_action) else None
+        if own is not None and own.outcome in ("missed", "punished", "not_punishable", "unverified") and own.advantage is not None:
+            e.read_cont_adv = own.advantage
+            e.read_after = own.outcome if own.outcome in ("missed", "punished") else ("safe" if own.outcome == "not_punishable" else None)
+            if own.best_option and own.outcome in ("missed", "punished"):
+                e.read_reward = own.best_option
+        elif own is not None and own.outcome == "pressure":
+            e.read_after = "continued"
+        cands.append(e)
+    # 測れなかった場面（打ち返して潰されたなど）は、公式データか、この試合で同じ X → Y をガードした近い距離の場面から
+    measured: dict = {}
+    for e in cands:
+        if e.read_cont_adv is not None:
+            measured.setdefault((e.blocked_action, e.next_action), []).append((e.read_cont_adv, e.distance))
+    for e in cands:
+        y = e.next_action
+        if e.read_cont_adv is None:
+            b = _fd_block_adv(fd_of(y))
+            if b is not None:
+                e.read_cont_adv = -b
+            else:
+                near = sorted(a for a, d in measured.get((e.blocked_action, y)) or []
+                              if d is None or e.distance is None or abs(d - e.distance) <= READ_NEAR_DISTANCE)
+                e.read_cont_adv = near[len(near) // 2] if near else None
+        if e.read_reward is None and e.read_cont_adv is not None and e.read_cont_adv > 0:
+            o = _fastest_plain(options, e.read_cont_adv)
+            if o is not None:
+                e.read_reward = opt_label(o)
+        punishable = e.read_reward is not None and (e.read_cont_adv or 0) > 0
+        if e.gap_pressed_any and e.gap_hit:
+            e.read_outcome, e.read_result = "crushed", "lost"
+        elif e.gap_hit:
+            e.read_outcome, e.read_result = "hit", "even"   # ガードしていなかった（読み合いの勝ち負けではない）
+        else:
+            e.read_outcome, e.read_result = "blocked", ("won" if punishable else "even")
+        xname = e.blocked_move_name or f"#{e.blocked_action}"
+        how = L("にキャンセル", " cancelled into ") if e.read_kind == "cancel" else L("につないだ（ターゲットコンボ）", " → target combo ")
+        if LANG == "ja":
+            note = f"相手は {xname} を {e.read_to_names[0]} {how}（隙間 {e.gap_frames}F。打ち返しは潰される）"
+        else:
+            note = f"They{how}{e.read_to_names[0]} from {xname} ({e.gap_frames}F gap; a button gets caught)"
+        if e.read_cont_adv is not None:
+            note += L(f"。ガードすれば {e.read_to_names[0]} は相手 {-e.read_cont_adv:+d}F",
+                      f". Blocked, {e.read_to_names[0]} leaves them {-e.read_cont_adv:+d}F")
+            if punishable:
+                note += L(f"（{e.read_reward} で確反）", f" (punish with {e.read_reward})")
+        if e.read_after == "punished":
+            note += L("。確反成功", ". You punished it")
+        elif e.read_after == "missed":
+            note += L("。確反を見逃した", ". You missed the punish")
+        elif e.read_after == "continued":
+            note += L("。ガードしたあと相手はさらに続けた", ". They kept going after you blocked it")
+        note += L(f"。止めていたら あなた {e.read_stop_adv:+d}F", f". Had they stopped: you {e.read_stop_adv:+d}F")
+        e.read_note = note
+    # 止めた場面（この試合か過去の試合で相手キャラが続けたことのある技 X のあと、相手が止めた）
+    for e in events:
+        if e.read_kind or e.blocked_action is None or not e.turn_outcome or e.advantage is None or e.advantage <= 0:
+            continue
+        here = conts.get(e.blocked_action) or []
+        past = (known or {}).get(e.blocked_action) or {}
+        if here:
+            e.read_kind = here[0][2]
+            e.read_to_names = list(dict.fromkeys(n for _, n, _ in here))
+            seen = L(f"この試合で {len(here)} 回", f"{len(here)} times this match")
+        elif past:
+            ys = sorted(past, key=lambda y: -past[y][0])
+            e.read_kind = past[ys[0]][1]
+            e.read_to_names = list(dict.fromkeys((name(y) if name else None) or f"#{y}" for y in ys))
+            seen = L(f"ほかの試合で {sum(n for n, _ in past.values())} 回", f"{sum(n for n, _ in past.values())} times in other matches")
+        else:
+            continue
+        e.read_stop_adv = e.advantage
+        if e.turn_outcome == "taken":
+            e.read_outcome, e.read_result = "took", "won"
+        elif e.turn_press_delay is not None:
+            e.read_outcome, e.read_result = "traded", "even"   # 打ち返す読みは合っていた（出した技で負けた）
+        else:
+            e.read_outcome, e.read_result = "waited", "even"
+        ys = L("・", ", ").join(e.read_to_names)
+        xname = e.blocked_move_name or f"#{e.blocked_action}"
+        note = L(f"相手は {xname} で止めた（あなた {e.advantage:+d}F）", f"They stopped after {xname} (you {e.advantage:+d}F)")
+        if e.turn_best and e.read_outcome != "took":
+            note += L(f"。打ち返せば {e.turn_best} が先に当たる", f". Pressing {e.turn_best} would have hit first")
+        note += L(f"。ただし {ys} に続けられると打ち返しは潰される（{seen}）",
+                  f". But if they continue into {ys}, a button gets caught ({seen})")
+        e.read_note = note
+    return [(x, y, k) for x, lst in conts.items() for y, _, k in lst]
+
+
+def read_summary(events) -> list:
+    """読み合いの場面を相手の技 X ごとに: 止めた回数・続けた技と回数・自分の結果。"""
+    groups: dict = {}
+    for e in events:
+        if not e.read_kind or e.read_kind == "delay":
+            continue
+        g = groups.setdefault(e.blocked_action, {"action": e.blocked_action, "name": e.blocked_move_name, "stop": 0, "cont": {},
+                                                 "won": 0, "lost": 0, "even": 0, "stop_adv": e.read_stop_adv,
+                                                 "cont_adv": {}, "reward": {}, "kind": e.read_kind})
+        if READ_ROLE.get(e.read_outcome) == "stopped":
+            g["stop"] += 1
+        else:
+            y = e.read_to_names[0] if e.read_to_names else "?"
+            g["cont"][y] = g["cont"].get(y, 0) + 1
+            if e.read_cont_adv is not None:
+                g["cont_adv"][y] = e.read_cont_adv
+            if e.read_reward:
+                g["reward"][y] = e.read_reward
+        g[e.read_result] += 1
+    return sorted(groups.values(), key=lambda g: (-g["lost"], -(g["stop"] + sum(g["cont"].values()))))
+
+
+def read_tendency(g: dict) -> str:
+    """この試合での相手の選択の偏り（3回以上のときだけ）。"""
+    nc = sum(g["cont"].values())
+    n = g["stop"] + nc
+    if n < 3:
+        return ""
+    if nc * 3 >= n * 2:
+        punish = [g["reward"][y] for y in g["cont"] if g["reward"].get(y)]
+        return L(f"続けるほうが多い（{nc}/{n}）→ ガード" + (f"して確反（{punish[0]}）" if punish else ""),
+                 f"Mostly continues ({nc}/{n}) → block" + (f" and punish ({punish[0]})" if punish else ""))
+    if g["stop"] * 3 >= n * 2:
+        return L(f"止めるほうが多い（{g['stop']}/{n}）→ 打ち返す", f"Mostly stops ({g['stop']}/{n}) → take your turn")
+    return L(f"半々（止め {g['stop']}・続け {nc}）", f"Mixed (stop {g['stop']}, continue {nc})")
+
+
+# ---------------------------------------------------------------------------
+# 見てから反応できた場面
+#   相手の技（またはキャンセル・派生）が始まったのを見てからボタンを押して、間に合った場面。
+#   余裕F = 「この F までに押せば間に合う」最後のフレーム − 相手の技が始まったフレーム。人の反応（ゲーム内のフレームで数えて
+#   15〜20F 前後。画面の遅れ・入力の遅れを含む）がこれ以下なら見てから間に合う。境目は punish_config.json の reaction_frames。
+#   - strike: 相手の技の発生より先に、自分の技（届くもの）を当てられた
+#   - impact: 相手の必殺技（キャンセル・派生を含む）を見てからドライブインパクトを押して、確定した
+# ---------------------------------------------------------------------------
+
+REACTION_FRAMES = {"easy": 22, "ok": 18, "hard": 15}   # 余裕F がこれ以上なら 見てから余裕 / 見てから間に合う / 頑張れば
+REACTION_LIVE_EXTRA = 2       # オンライン対戦中の記録は、通信の遅れの分だけ境目を厳しくする
+IMPACT_STARTUP = 26           # ドライブインパクトの発生（自分のフレームで数えて。アーマーで受けたヒットストップの分は遅れる）
+IMPACT_ARMOR_HITS = 2         # アーマーで受けられる攻撃の数
+IMPACT_REACH = 2.4            # インパクトのリーチ（実測が無いとき。実測は多くのキャラで 2.2〜2.5）
+IMPACT_COST = 10000
+REACT_SCAN_FRAMES = 60        # 相手の技が始まってから何F先まで、インパクトを押すフレームを探すか
+FREE_ACT_ST = {"FOOTWORK", "SIT", "SITD", "STAND", "STAND_TURN", "SIT_TURN", "WALK", "DUCK_WALK", "DEF", "NONE"}
+REACT_TIER_JA = {"easy": "見てから余裕", "ok": "見てから間に合う", "hard": "頑張れば（待っていれば）", "none": "見てからは無理"}
+REACT_TIER_EN = {"easy": "Easy on reaction", "ok": "Reactable", "hard": "Hard (if you're waiting for it)", "none": "Not on reaction"}
+
+
+@dataclass
+class ReactEvent:
+    kind: str                 # strike / impact
+    side: int                 # 反応する側（自分）
+    round: int
+    stage_timer: int          # 相手の技が始まったフレーム
+    round_timer: int | None
+    opp_action: int | None
+    opp_move_name: str | None = None
+    opp_cancel: bool = False  # 相手は別の技からキャンセル・派生して出した
+    budget: int | None = None # 余裕F（相手の技が始まってから、この F 数以内に押せば間に合う）
+    tier: str = "none"
+    best: str | None = None   # 間に合う技（strike）
+    best_startup: int | None = None
+    outcome: str = "missed"   # taken（見てから止めた・インパクトを当てた）/ handled（ほかの技を当てて止めた）/ missed
+    contact_st: int | None = None  # strike: 相手の技が当たった（ガードした）フレーム / impact: インパクトが当たるフレーム
+    my_did: str = ""
+    hits_absorbed: int = 0    # impact: インパクトのアーマーで受ける相手の攻撃の数
+    note: str = ""
+
+
+def reaction_tiers(cfg: dict, live: bool = False) -> dict:
+    v = cfg.get("reaction_frames") if isinstance(cfg.get("reaction_frames"), dict) else {}
+    extra = cfg.get("reaction_live_extra", REACTION_LIVE_EXTRA) if live else 0
+    extra = int(extra) if isinstance(extra, (int, float)) and not isinstance(extra, bool) else 0
+    out = {}
+    for k, d in REACTION_FRAMES.items():
+        x = v.get(k, d)
+        out[k] = (int(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else d) + extra
+    return out
+
+
+def reaction_tier(budget: int | None, tiers: dict) -> str:
+    if budget is None:
+        return "none"
+    for k in ("easy", "ok", "hard"):
+        if budget >= tiers[k]:
+            return k
+    return "none"
+
+
+def react_tier_label(t: str) -> str:
+    return (REACT_TIER_JA if LANG == "ja" else REACT_TIER_EN).get(t, t)
+
+
+def _free(rep: Replay, p: dict) -> bool:
+    """技を出せる状態か（ガード・被弾の硬直中、ヒットストップ中、自分の技・ジャンプ・ダッシュ中ではない）。"""
+    if _gt0(p.get("hitstun")) or _gt0(p.get("blockstun")) or _gt0(p.get("hitstop")):
+        return False
+    if (p.get("posY") or 0) > 0.05:
+        return False
+    st = _act_name(rep, p)
+    return st is None or st in FREE_ACT_ST
+
+
+def _contact(rep: Replay, prev: dict, cur: dict) -> str | None:
+    """自分（prev → cur）が相手の攻撃をガードした（"block"）・食らった（"hit"）。"""
+    if _got_hit(rep, prev, cur):
+        return "hit"
+    if _gt0(cur.get("blockstun")) and not _gt0(prev.get("blockstun")):
+        return "block"
+    return None
+
+
+def _move_starts(rep: Replay, frames: list, side: int, states: set) -> list:
+    """side の技の始まり（frames の添字, キャンセル・派生か）。同じ技の続き（START → END など）は含めない。"""
+    names = _move_names(rep, side)
+    out = []
+    if not names:
+        return out   # 技名の表が無い古い記録では、ドライブインパクト・ラッシュや技の続きを見分けられない
+    for i in range(1, len(frames)):
+        prev, cur = frames[i - 1].p[side], frames[i].p[side]
+        aid, paid = cur.get("action_id"), prev.get("action_id")
+        if aid is None or aid == paid:
+            continue
+        st = _act_name(rep, cur)
+        if st not in states or (cur.get("action_frame") or 0) > 1 or (cur.get("posY") or 0) > 0.05:
+            continue
+        inter = (names.get(aid) or "").upper()
+        if inter.startswith("ATK_CTA"):
+            continue  # ドライブインパクト・ドライブラッシュ・リバーサル
+        pst = _act_name(rep, prev)
+        cancel = pst in ("ATCK", "SPECIAL", "SUPER")
+        if cancel and names.get(paid) and names.get(aid) and _same_move_phase(names[paid], names[aid]):
+            continue
+        out.append((i, cancel))
+    return out
+
+
+def _move_end(rep: Replay, frames: list, k: int, side: int) -> int:
+    """frames[k] で side が出している技を、そのまま続けたときに動けるようになる stage_timer。
+    途中でキャンセル・派生した・攻撃を食らった場合は、その時点の残りフレーム（margin_frame − action_frame）から見積もる。"""
+    names = _move_names(rep, side)
+    p0 = frames[k].p[side]
+    aid = p0.get("action_id")
+    for j in range(k + 1, min(len(frames), k + 200)):
+        prev, cur = frames[j - 1].p[side], frames[j].p[side]
+        if _gt0(cur.get("hitstun")) or _act_name(rep, cur) in HIT_ACT_ST:
+            # 技の途中で攻撃を食らった（止められた）→ そのまま出し終えていたら動けるようになったフレームを見積もる
+            mf, af = prev.get("margin_frame"), prev.get("action_frame")
+            if mf is not None and af is not None and mf > 0 and af < mf - 1:
+                return frames[j].stage_timer + int(mf - 1 - af)
+            return frames[j].stage_timer
+        if _act_name(rep, cur) not in ("ATCK", "SPECIAL", "SUPER", None):
+            return frames[j].stage_timer
+        if cur.get("action_id") == prev.get("action_id"):
+            continue
+        pn, cn = names.get(prev.get("action_id")), names.get(cur.get("action_id"))
+        if pn and cn and _same_move_phase(pn, cn):
+            continue  # 同じ技の続き
+        mf, af = prev.get("margin_frame"), prev.get("action_frame")
+        if mf is not None and af is not None and mf > 0 and af < mf - 1:
+            return frames[j].stage_timer + int(mf - 1 - af)   # 硬直が終わる前にキャンセル・派生した
+        return frames[j].stage_timer
+    return frames[min(len(frames) - 1, k + 199)].stage_timer
+
+
+def _toward(frames: list, k: int, me: int) -> int:
+    x, ox = frames[k].p[me].get("posX"), frames[k].p[1 - me].get("posX")
+    if x is None or ox is None:
+        return 0
+    return 1 if ox >= x else -1
+
+
+def _reaches(o: "PunishOption", frames: list, press: int, hit: int, me: int) -> bool:
+    """press で出した技 o が hit のフレームで相手に届くか（実測した技は当たり判定、公式の技は中心間の距離）。"""
+    opp = 1 - me
+    x0 = frames[press].p[me].get("posX")
+    if x0 is None:
+        return False
+    tw = _toward(frames, press, me)
+    if o.learned:
+        col = "thurt_x" if o.kind == "throw" else "hurt_x"
+        h = frames[hit].p[opp].get(col)
+        if h is None or not tw:
+            return False
+        reach = (o.reach_profile[0] if o.reach_profile else o.max_distance)
+        return reach >= tw * (h - x0)
+    ox = frames[hit].p[opp].get("posX")
+    return ox is not None and abs(ox - x0) <= o.max_distance
+
+
+def _option_ready(o: "PunishOption", p: dict) -> bool:
+    if o.resource is None:
+        return True
+    if o.resource in ("OD", "DI"):
+        return not p.get("burnout") and (p.get("drive") or 0) >= (OD_COST if o.resource == "OD" else IMPACT_COST)
+    sup = p.get("super")
+    if sup is None or sup < SUPER_COST.get(o.resource, 10000):
+        return False
+    return o.resource != "CA" or (p.get("hp") is not None and p["hp"] <= CA_HP_LIMIT)
+
+
+def find_strike_reactions(rep: Replay, frames: list, me: int, options: list, tiers: dict, startup_of=None) -> list:
+    """相手の技の始まりを見てから自分の技を押して、相手の技より先に当てられた場面（余裕F が tiers["hard"] 未満のものも返す）。
+    startup_of(aid) = 相手の技の発生（相手の技が出る前に自分が当てて、実際の発生が分からないとき用）。"""
+    opp = 1 - me
+    opts = [o for o in options if o.startup and o.startup > 0 and o.resource not in ("DI",)]
+    if not opts or not rep.act_st_names:
+        return []
+    out = []
+    n = len(frames)
+    onames = _move_names(rep, opp)
+    for s_idx, cancel in _move_starts(rep, frames, opp, {"ATCK", "SPECIAL"}):
+        aid = frames[s_idx].p[opp].get("action_id")
+        s_st = frames[s_idx].stage_timer
+        hit_idx, contact, taken, active = None, None, False, None
+        cur_aid = aid
+        shot0 = frames[s_idx - 1].p[opp].get("shot_x") is not None
+        for k in range(s_idx + 1, min(n, s_idx + 90)):
+            po, co = frames[k - 1].p[opp], frames[k].p[opp]
+            if co.get("action_id") != cur_aid:
+                pn, cn = onames.get(cur_aid), onames.get(co.get("action_id"))
+                if not (pn and cn and _same_move_phase(pn, cn)):
+                    break   # 技が終わった・別の技に移った（この技は当たらなかった）
+                cur_aid = co.get("action_id")
+            if po.get("shot_x") is None:
+                shot0 = False
+            if active is None and (co.get("atk_x") is not None or co.get("thr_x") is not None
+                                   or (not shot0 and co.get("shot_x") is not None)):
+                active = k   # 相手の攻撃判定が出た（飛び道具ならここで弾が出る。これより前に当てないと止められない）
+            c = _contact(rep, frames[k - 1].p[me], frames[k].p[me])
+            if c:
+                hit_idx, contact = k, c
+                break
+            if _hit_landed(frames[k - 1].p[me], frames[k].p[me], po, co):
+                st = startup_of(aid) if startup_of else None
+                if st and frames[k].stage_timer <= s_st + st - 2:   # 相手の技の発生より前に当てた
+                    taken = True
+                    target = s_st + st - 1
+                    hit_idx = next((j for j in range(k, n) if frames[j].stage_timer >= target), None)
+                break
+        if hit_idx is None:
+            continue
+        if (frames[hit_idx].p[opp].get("posY") or 0) > 0.05:
+            continue  # 空中の技（対空は別の話）
+        contact_idx = hit_idx
+        if not taken and active is not None and active < hit_idx:
+            hit_idx = active
+        h_st = frames[hit_idx].stage_timer if not taken else s_st + (startup_of(aid) or 0) - 1
+        found = []   # (技, 余裕F)
+        for o in opts:
+            latest = h_st - o.startup   # この stage_timer までに押せば、相手の技の発生より前に当たる
+            for k in range(hit_idx, s_idx - 1, -1):
+                if frames[k].stage_timer > latest:
+                    continue
+                pk = frames[k].p[me]
+                if not _free(rep, pk):
+                    continue
+                if not _option_ready(o, pk):
+                    break
+                hit_at = next((j for j in range(k, min(n, hit_idx + 1)) if frames[j].stage_timer >= frames[k].stage_timer + o.startup - 1), hit_idx)
+                if not _reaches(o, frames, k, hit_at, me):
+                    break
+                found.append((o, frames[k].stage_timer - s_st))
+                break
+        best, best_budget = None, None
+        if found:
+            # 同じ段階（見てから余裕・間に合う…）の中では、ゲージ不要の通常技を優先して表示する
+            rank = {"easy": 0, "ok": 1, "hard": 2, "none": 3}
+            prio = {"N": 0, "T": 1, "U": 2, "S": 3, "A": 4, "": 2}
+            best, best_budget = min(found, key=lambda ob: (rank[reaction_tier(ob[1], tiers)], ob[0].resource is not None,
+                                                           prio.get(ob[0].category, 2), -ob[1]))
+        if best is None and taken:
+            continue
+        ev = ReactEvent("strike", me, frames[s_idx].round, s_st, frames[s_idx].round_timer, aid, opp_cancel=cancel,
+                        budget=best_budget, tier=reaction_tier(best_budget, tiers), best=opt_label(best) if best else None,
+                        best_startup=best.startup if best else None,
+                        outcome="taken" if taken else "missed", contact_st=None if taken else frames[contact_idx].stage_timer)
+        ev.my_did = _summarize_actions(rep, frames[s_idx:contact_idx + 1], me)
+        if not taken:
+            word = L("ガード", "block") if contact == "block" else L("被弾", "hit")
+            if not ev.my_did.endswith(word):
+                ev.my_did += ("→" if ev.my_did else "") + word if LANG == "ja" else (" → " if ev.my_did else "") + word
+        out.append(ev)
+    return out
+
+
+def impact_reach(db: "LearnedDB | None", cid, cfg: dict) -> float:
+    v = cfg.get("impact_reach")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        return float(v)
+    if db is not None and cid is not None:
+        names = db.names.get(str(cid)) or {}
+        for aid, mv in db.moves(cid).items():
+            if (names.get(str(aid)) or "").upper() == "ATK_CTA" and mv.get("n", 0) >= 2:
+                return float(mv["reach"])
+    return IMPACT_REACH
+
+
+def _armor_active(m: dict | None, frame_no: int) -> bool:
+    """公式データで、相手の技 m が frame_no F 目（1始まり）にアーマーを持っているか。
+    有効なFが書かれていなければ、攻撃判定が終わるまで（持続の終わり。不明なら最後まで）持っているとみなす。"""
+    if not m or not m.get("armor"):
+        return False
+    a = m["armor"]
+    if a.get("from") is not None:
+        return a["from"] <= frame_no <= a["to"]
+    nums = [int(x) for x in re.findall(r"\d+", str(m.get("active") or ""))]
+    return frame_no <= max(nums) if nums else True
+
+
+def _box_reaches_me(frames: list, j: int, me: int, tw: int, front: float = 0.0) -> bool:
+    """frames[j] で相手の攻撃判定が自分のやられ判定まで届いているか。やられ判定が無いフレーム（無敵技の途中など）は、
+    自分の位置から front だけ前にあるとみなす（インパクトを押していたら、普段のやられ判定があるはずなので）。"""
+    opp = 1 - me
+    ax = frames[j].p[opp].get("atk_x")
+    mx = frames[j].p[me].get("hurt_x")
+    if mx is None and frames[j].p[me].get("posX") is not None:
+        mx = frames[j].p[me]["posX"] + tw * front
+    if ax is None or mx is None or not tw:
+        return False
+    return tw * (mx - ax) >= 0
+
+
+def _hurt_front(frames: list, i: int, me: int) -> float:
+    """frames[i] の少し前までの、自分のやられ判定の前端が自分の位置からどれだけ前にあるか（中央値）。"""
+    vals = []
+    for f in frames[max(0, i - 30):i + 1]:
+        p, o = f.p[me], f.p[1 - me]
+        if p.get("hurt_x") is not None and p.get("posX") is not None and o.get("posX") is not None:
+            tw = 1 if o["posX"] >= p["posX"] else -1
+            vals.append(tw * (p["hurt_x"] - p["posX"]))
+    vals.sort()
+    return vals[len(vals) // 2] if vals else 0.0
+
+
+def find_impact_reactions(rep: Replay, frames: list, me: int, reach: float, tiers: dict, fd_of=None) -> list:
+    """相手の必殺技（キャンセル・派生を含む）が始まったのを見てからドライブインパクトを押して、確定した場面。
+    インパクトは押してから自分のフレームで IMPACT_STARTUP F 目に当たる（その間に自分が受けたヒットストップの分は遅れる。
+    実際の記録で自分がガードしていたときのヒットストップを、アーマーで受けたときのものとして使う）。
+    アーマーで受ける攻撃は、実際にガードした攻撃に加えて、押していたら当たっていた攻撃（相手の攻撃判定が自分のやられ判定まで
+    届いているフレーム）も数える（その分のヒットストップは相手も止まるので、どちらの動きも遅れない）。
+    確定 = 当たるフレームで相手がまだ技を出し終えていない（その技をそのまま出し終えた場合でも）・空中でない・届く・
+    受ける攻撃がアーマーで受けられる数以内で、どれもガード（被弾ではない）。さらに fd_of(aid)（相手の技の公式データ）があれば、
+    受ける攻撃にアーマーブレイク属性が無い・受けたダメージ（白ダメージ）で体力が無くならない・当たるときに相手の技にアーマーが無い。
+    相手の技が終わる前に、自分がほかの技を相手に当てていたら（その技にはもう対応できていた）outcome = "handled"。"""
+    opp = 1 - me
+    if not rep.act_st_names:
+        return []
+    names = _move_names(rep, me)
+    fd = fd_of or (lambda aid: None)
+    out = []
+    n = len(frames)
+    busy_until = -1
+    for s_idx, cancel in _move_starts(rep, frames, opp, {"SPECIAL"}):
+        s_st = frames[s_idx].stage_timer
+        if s_st <= busy_until:
+            continue   # 同じ連携の中の派生（最初に確定した技の場面にまとめる）
+        feasible = []
+        front = _hurt_front(frames, s_idx, me)
+        for k in range(s_idx, min(n, s_idx + REACT_SCAN_FRAMES)):
+            pk = frames[k].p[me]
+            if frames[k].stage_timer - s_st > REACT_SCAN_FRAMES:
+                break
+            if _act_name(rep, frames[k].p[opp]) not in ("SPECIAL", "ATCK", "SUPER"):
+                break   # 相手の連携が終わった（このあとの技は別の場面）
+            if not _free(rep, pk) or pk.get("burnout") or (pk.get("drive") or 0) < IMPACT_COST:
+                continue
+            tw = _toward(frames, k, me)
+            # インパクトが当たるフレーム（自分がヒットストップ中のフレームは進まない）
+            left, a_idx, bad = IMPACT_STARTUP - 1, None, False
+            absorbed = []        # アーマーで受ける相手の攻撃（その時の相手の action_id）
+            touching = False     # 1つ前のフレームで相手の攻撃判定が届いていたか
+            for j in range(k + 1, n):
+                c = _contact(rep, frames[j - 1].p[me], frames[j].p[me])
+                if c == "hit":
+                    bad = True
+                    break
+                reach_now = _box_reaches_me(frames, j, me, tw, front)
+                if c == "block" or (reach_now and not touching):
+                    absorbed.append(frames[j].p[opp].get("action_id"))
+                touching = reach_now or c == "block"
+                if not _gt0(frames[j].p[me].get("hitstop")):
+                    left -= 1
+                if left <= 0:
+                    a_idx = j
+                    break
+            if bad or a_idx is None or len(absorbed) > IMPACT_ARMOR_HITS:
+                continue
+            po = frames[a_idx].p[opp]
+            if (po.get("posY") or 0) > 0.05:
+                continue
+            if frames[a_idx].stage_timer >= _move_end(rep, frames, k, opp):
+                continue   # 相手はインパクトが当たる前に動ける（ガードできる）
+            if _act_name(rep, frames[k].p[opp]) not in ("SPECIAL", "ATCK", "SUPER"):
+                continue
+            h, x0 = po.get("hurt_x"), pk.get("posX")
+            if h is None or x0 is None or not tw or tw * (h - x0) > reach:
+                continue
+            ms = {a: fd(a) for a in absorbed}   # 同じ技の2段目は、技のダメージ（全段の合計）に含まれるので1回だけ数える
+            if any(m and m.get("armor_break") for m in ms.values()):
+                continue   # アーマーを割られる
+            dmg = sum((m or {}).get("damage") or 0 for m in ms.values())
+            if dmg and pk.get("hp") is not None and dmg >= pk["hp"]:
+                continue   # アーマーで受けた（白）ダメージで体力が無くなる
+            if _armor_active(fd(po.get("action_id")), int(po.get("action_frame") or 0) + 1):
+                continue   # 相手の技のアーマーでインパクトを受けられる
+            feasible.append((k, a_idx, len(absorbed)))
+        if not feasible:
+            continue
+        k, a_idx, hits = max(feasible, key=lambda t: frames[t[0]].stage_timer)
+        aimed = any(frames[j].p[opp].get("shot_x") is not None or _contact(rep, frames[j - 1].p[me], frames[j].p[me])
+                    for j in range(s_idx + 1, a_idx + 1))
+        if not aimed:
+            continue   # 当たらなかった必殺技（空振りへの差し返しは別の話）
+        budget = frames[k].stage_timer - s_st
+        busy_until = frames[a_idx].stage_timer
+        taken = any((names.get(f.p[me].get("action_id")) or "").upper() == "ATK_CTA" for f in frames[s_idx:k + 1])
+        # 相手がその技を出し終えるまでに、自分がほかの技を当てていた
+        end = _move_end(rep, frames, k, opp)
+        hit_at = next((j for j in range(s_idx + 1, n) if frames[j].stage_timer <= end
+                       and _hit_landed(frames[j - 1].p[me], frames[j].p[me], frames[j - 1].p[opp], frames[j].p[opp])), None) \
+            if not taken else None
+        handled = hit_at is not None
+        ev = ReactEvent("impact", me, frames[s_idx].round, s_st, frames[s_idx].round_timer, frames[s_idx].p[opp].get("action_id"),
+                        opp_cancel=cancel, budget=budget, tier=reaction_tier(budget, tiers),
+                        outcome="taken" if taken else ("handled" if handled else "missed"),
+                        hits_absorbed=hits, contact_st=frames[a_idx].stage_timer)
+        ev.my_did = _summarize_actions(rep, frames[s_idx:hit_at + 1] if handled else frames[s_idx:k + 1], me)
+        out.append(ev)
+    return out
+
+
+def react_note(ev: ReactEvent) -> str:
+    move = ev.opp_move_name or (f"#{ev.opp_action}" if ev.opp_action is not None else "?")
+    how = L("（キャンセル・派生）", " (cancel/follow-up)") if ev.opp_cancel else ""
+    if ev.kind == "impact":
+        t = L(f"{move}{how} が始まってから {ev.budget}F 以内にインパクトを押せば確定", f"Drive Impact pressed within {ev.budget}F of {move}{how} starting is guaranteed")
+        if ev.hits_absorbed:
+            t += L(f"（{ev.hits_absorbed} 発はアーマーで受ける）", f" ({ev.hits_absorbed} hit(s) absorbed by armor)")
+        return t
+    return L(f"{move}{how} が始まってから {ev.budget}F 以内に {ev.best} を押せば先に当たる",
+             f"{ev.best} pressed within {ev.budget}F of {move}{how} starting hits first")
+
+
+# ---------------------------------------------------------------------------
+# 被弾（相手の攻撃を食らい始めた場面。コンボの2発目以降は数えない）
+# ---------------------------------------------------------------------------
+
+@dataclass
+class DamageEvent:
+    victim: int                 # 被弾した側（0 = P1, 1 = P2）
+    round: int
+    stage_timer: int            # 被弾した瞬間
+    round_timer: int | None
+    attacker_action: int | None
+    attacker_move_name: str | None = None
+    attacker_internal: str | None = None
+    damage: int | None = None   # そのコンボで受けたダメージ
+    counter: bool = False       # カウンター（パニッシュカウンターを含む）
+    state: str = ""             # 被弾する直前の自分の行動状態（act_st）
+    my_action: int | None = None
+    my_move_name: str | None = None
+    my_phase: str | None = None  # 技を出していたとき: startup（発生前）/ active（攻撃判定が出ている）/ recovery（硬直）/ none（攻撃判定の無い行動）
+    my_whiffed: bool = False    # 出していた技が当たりもガードもされていなかった
+    trade: bool = False         # 相打ち
+    after_block: bool = False   # ガードが明けて間もない
+    wakeup: bool = False        # 起き上がって間もない
+    air: bool = False
+    jump_in: bool = False       # 相手がジャンプ（空中で出した技）で攻めてきた
+    projectile: bool = False
+    drive_rush: bool = False    # 相手がドライブラッシュから攻めてきた
+    corner: bool = False        # 自分が画面端を背負っていた
+    burnout: bool = False
+    hp_before: int | None = None
+    cause: str = ""             # DAMAGE_CAUSE_JA のキー
+    base_cause: str = ""        # 被弾したときの状態から分けた原因（既存の判定に結び付けても残す）
+    linked: object = None       # 同じ場面の既存の判定（BlockEvent）
+    linked_kind: str | None = None  # attack / gap / mash / turn
+
+
+DAMAGE_CAUSE_JA = {
+    # 既存の判定と同じ場面
+    "punished": "確反を取られた", "interrupted": "連携に割り込まれた", "minus_press": "不利で技を振った",
+    "slow_followup": "出し直しが間に合わなかった", "gap_crushed": "連携の隙間で暴れて潰された", "gap_hit": "連携の隙間で被弾",
+    "mash_crushed": "不利で暴れて潰された", "turn_lost": "打ち返しで負けた",
+    # 被弾したときの状態から分けたもの
+    "throw": "投げられた", "di": "ドライブインパクトを食らった", "wakeup": "起き攻めを食らった", "air": "空中で落とされた",
+    "jump_in": "ジャンプ攻撃を食らった（対空できず）",
+    "trade": "相打ち", "beaten": "技の出始めを潰された", "out_ranged": "技を出したが負けた",
+    "whiff_punished": "空振りを差し返された", "after_blocked": "ガードされた技の硬直に被弾", "busy": "行動中に被弾",
+    "guard_broken": "ガード中に崩された", "parry": "パリィ中に被弾", "dash": "ダッシュ中に被弾",
+    "projectile": "飛び道具に被弾", "neutral": "差し合いで被弾",
+}
+DAMAGE_CAUSE_EN = {
+    "punished": "Got punished", "interrupted": "String interrupted", "minus_press": "Pressed while minus",
+    "slow_followup": "Follow-up too slow", "gap_crushed": "Mashed in a gap and got beaten", "gap_hit": "Hit in a gap of a string",
+    "mash_crushed": "Mashed while minus and got beaten", "turn_lost": "Lost while taking your turn",
+    "throw": "Thrown", "di": "Hit by Drive Impact", "wakeup": "Hit on wake-up", "air": "Hit in the air",
+    "jump_in": "Hit by a jump-in (no anti-air)",
+    "trade": "Trade", "beaten": "Beaten during startup", "out_ranged": "Your move lost",
+    "whiff_punished": "Whiff punished", "after_blocked": "Hit after your move was blocked", "busy": "Hit while acting",
+    "guard_broken": "Guard broken (mix-up)", "parry": "Hit while parrying", "dash": "Hit while dashing",
+    "projectile": "Hit by a projectile", "neutral": "Hit in neutral",
+}
+DAMAGE_LINKED = {"punished", "interrupted", "minus_press", "slow_followup", "gap_crushed", "gap_hit", "mash_crushed", "turn_lost"}
+_AIR_ACT_ST = {"JUMP", "JUMP_NORM", "SJUMP", "SJUMP_NORM", "WJUMP", "WSJUMP", "TJUMP", "FALL", "FLYING", "JDEF"}
+_WAKEUP_ACT_ST = {"SLEEP", "GETUP", "UKEMI"}
+_NEUTRAL_JA = {"WALK": "歩き中", "DUCK_WALK": "しゃがみ歩き中", "STAND": "立ち", "FOOTWORK": "立ち", "SIT": "しゃがみ",
+               "SITD": "しゃがみ", "STAND_TURN": "振り向き中", "SIT_TURN": "振り向き中", "NIJI": "立ち", "JUMP_LAND": "着地",
+               "ATCK_LAND": "着地"}
+_NEUTRAL_EN = {"WALK": "walking", "DUCK_WALK": "crouch-walking", "STAND": "standing", "FOOTWORK": "standing", "SIT": "crouching",
+               "SITD": "crouching", "STAND_TURN": "turning", "SIT_TURN": "turning", "NIJI": "standing", "JUMP_LAND": "landing",
+               "ATCK_LAND": "landing"}
+DAMAGE_LINK_WINDOW = 150  # 既存の判定の最後のガードから、この F 数以内の最初の被弾を同じ場面とみなす
+
+
+def damage_cause_label(cause: str) -> str:
+    return (DAMAGE_CAUSE_JA if LANG == "ja" else DAMAGE_CAUSE_EN).get(cause, cause)
+
+
+def _my_action_phase(frames: list, k: int, side: int):
+    """frames[k] の直前に side が出していた技の段階（startup / active / recovery / none）と、空振りだったか。"""
+    prev = frames[k - 1].p[side]
+    aid = prev.get("action_id")
+    opp = 1 - side
+    start = k - 1
+    while start > 0 and frames[start - 1].p[side].get("action_id") == aid and \
+            (frames[start - 1].p[side].get("action_frame") or 0) <= (frames[start].p[side].get("action_frame") or 0):
+        start -= 1
+    seen = False
+    contact = False
+    for j in range(start, k):
+        me = frames[j].p[side]
+        if me.get("atk_x") is not None or me.get("thr_x") is not None:
+            seen = True
+        if j > start:
+            o_prev, o_cur = frames[j - 1].p[opp], frames[j].p[opp]
+            if (_gt0(o_cur.get("blockstun")) and not _gt0(o_prev.get("blockstun"))) or \
+                    (_gt0(o_cur.get("hitstun")) and not _gt0(o_prev.get("hitstun"))):
+                contact = True
+    now = prev.get("atk_x") is not None or prev.get("thr_x") is not None
+    if not seen:
+        return "none" if start < k - 30 else "startup", False
+    return ("active" if now else "recovery"), (not contact)
+
+
+def find_damage_events(rep: Replay, frames: list, victim: int) -> list:
+    """victim が相手の攻撃を食らい始めた場面（コンボの始まり・投げ）。コンボ中の2発目以降・ダウン中の追い打ちは数えない。"""
+    atk = 1 - victim
+    out = []
+    names = _move_names(rep, atk)
+    edge = max((abs(f.p[s].get("posX") or 0) for f in frames for s in (0, 1)), default=0.0)
+    for k in range(1, len(frames)):
+        pv, cu = frames[k - 1].p, frames[k].p
+        if not _got_hit(rep, pv[victim], cu[victim]):
+            continue
+        if (pv[atk].get("combo_count") or 0) > 0 or _gt0(pv[victim].get("hitstun")):
+            continue
+        state = _act_name(rep, pv[victim]) or ""
+        if state in ("DAMAGE", "HOLD", "SLEEP"):
+            continue
+        fr = frames[k]
+        aid = cu[atk].get("action_id")
+        j = k
+        while j > max(0, k - 30) and (_act_name(rep, frames[j].p[atk]) or "") in HIT_ACT_ST:  # 相打ちでは相手も被弾中なので、その前に出していた技
+            j -= 1
+            aid = frames[j].p[atk].get("action_id")
+        ev = DamageEvent(victim=victim, round=fr.round, stage_timer=fr.stage_timer, round_timer=fr.round_timer,
+                         attacker_action=None if aid is None else int(aid), state=state)
+        ev.attacker_internal = names.get(ev.attacker_action) if ev.attacker_action is not None else None
+        ev.damage = _combo_damage(frames, k, atk, victim)
+        hp0 = pv[victim].get("hp")
+        if hp0 is not None:  # 投げなどコンボのダメージに数えられないものは、体力の減り（コンボが終わるまで）で補う
+            low = hp0
+            for f in frames[k:min(len(frames), k + 400)]:
+                me = f.p[victim]
+                if me.get("hp") is not None:
+                    low = min(low, me["hp"])
+                if f is not frames[k] and not _gt0(me.get("hitstun")) and (_act_name(rep, me) or "") not in ("DAMAGE", "HOLD", "SLEEP") \
+                        and (f.p[atk].get("combo_count") or 0) == 0:
+                    break
+            if hp0 - low > (ev.damage or 0):
+                ev.damage = hp0 - low
+        ev.counter = any(_gt0(f.p[victim].get("counter_fw")) for f in frames[k:k + 3])
+        ev.hp_before = pv[victim].get("hp")
+        ev.burnout = _gt0(pv[victim].get("burnout"))
+        x = pv[victim].get("posX")
+        ev.corner = bool(x is not None and edge > 3 and abs(x) >= edge - 0.4 and
+                         (pv[atk].get("posX") is None or abs(pv[atk]["posX"]) < abs(x)))
+        ev.after_block = any(_gt0(f.p[victim].get("blockstun")) for f in frames[max(0, k - 12):k])
+        ev.wakeup = any((_act_name(rep, f.p[victim]) or "") in _WAKEUP_ACT_ST for f in frames[max(0, k - 30):k])
+        ev.air = state in _AIR_ACT_ST or (pv[victim].get("posY") or 0) > 0.05
+        ev.projectile = all(f.p[atk].get("atk_x") is None and f.p[atk].get("thr_x") is None for f in frames[max(0, k - 1):k + 1]) \
+            and any(f.p[atk].get("shot_x") is not None for f in frames[max(0, k - 2):k + 1])
+        # ジャンプ攻撃: 当たった瞬間に相手が空中にいて、その技を空中で出し始めていた（昇龍拳など地上から飛び上がる技は除く）
+        a_aid = frames[j].p[atk].get("action_id")
+        b = j
+        while b > max(0, j - 120) and frames[b - 1].p[atk].get("action_id") == a_aid:
+            b -= 1
+        started_air = (frames[b].p[atk].get("posY") or 0) > 0.05 or \
+            (b > 0 and (_act_name(rep, frames[b - 1].p[atk]) or "") in _AIR_ACT_ST)
+        ev.jump_in = started_air and any((f.p[atk].get("posY") or 0) > 0.05 for f in frames[max(0, k - 1):k + 1])
+        ev.drive_rush = any(re.search(r"_CTA_(DASH|RUSH)$", str(names.get(f.p[atk].get("action_id"), "")).upper())
+                            for f in frames[max(0, k - 40):k])
+        ev.trade = any(_got_hit(rep, frames[j - 1].p[atk], frames[j].p[atk]) for j in range(max(1, k - 2), min(len(frames), k + 3)))
+        thrown = _act_name(rep, cu[victim]) == "HOLD"
+        if state in LEARN_BUSY:
+            ev.my_action = pv[victim].get("action_id")
+            ev.my_phase, ev.my_whiffed = _my_action_phase(frames, k, victim)
+        up = str(ev.attacker_internal or "").upper()
+        if thrown:
+            ev.cause = "throw"
+        elif re.match(r"^ATK_CTA(?!_4)", up):
+            ev.cause = "di"
+        elif ev.wakeup:
+            ev.cause = "wakeup"
+        elif ev.air:
+            ev.cause = "air"
+        elif ev.jump_in and not ev.trade and not ev.projectile:
+            ev.cause = "jump_in"
+        elif state in LEARN_BUSY:
+            if ev.trade:
+                ev.cause = "trade"
+            elif ev.my_phase == "startup":
+                ev.cause = "beaten"
+            elif ev.my_phase == "active":
+                ev.cause = "out_ranged"
+            elif ev.my_phase == "recovery":
+                ev.cause = "whiff_punished" if ev.my_whiffed else "after_blocked"
+            else:
+                ev.cause = "busy"
+        elif state in ("DEF", "JDEF") or _gt0(pv[victim].get("blockstun")):
+            ev.cause = "guard_broken"
+        elif state == "PARRY":
+            ev.cause = "parry"
+        elif state in ("DASH", "KDASH"):
+            ev.cause = "dash"
+        elif ev.projectile:
+            ev.cause = "projectile"
+        else:
+            ev.cause = "neutral"
+        ev.base_cause = ev.cause
+        out.append(ev)
+    return out
+
+
+def _hit_link_kind(ev) -> str | None:
+    """既存の判定のうち、自分が被弾した場面の種類（DAMAGE_CAUSE のキー）。被弾していなければ None。"""
+    if ev.atk_outcome:
+        return ev.atk_outcome
+    if ev.gap_outcome and ev.gap_hit:
+        return "gap_crushed" if ev.gap_outcome in ("crushed", "trap_crushed") else "gap_hit"
+    if ev.mash_outcome == "crushed" and ev.turn_result in ("got_hit", "trade"):
+        return "mash_crushed"
+    if ev.turn_outcome == "lost" and ev.turn_result in ("got_hit", "trade"):
+        return "turn_lost"
+    return None
+
+
+def link_damage_events(damage: list, events: list, attack_events: list) -> None:
+    """被弾を、同じ場面の既存の判定（確反を取られた・割り込まれた・暴れて潰された など）に結び付ける。
+    既存の判定の最後のガードから DAMAGE_LINK_WINDOW F 以内の最初の被弾を、その判定の被弾とする。"""
+    cands = []
+    for ev, kind_of in [(e, "attack") for e in attack_events] + [(e, None) for e in events]:
+        cause = _hit_link_kind(ev)
+        if not cause:
+            continue
+        anchor = ev.last_block_st if ev.last_block_st is not None else ev.stage_timer
+        cands.append((anchor, ev, cause, kind_of or ("gap" if cause.startswith("gap") else "mash" if cause == "mash_crushed" else "turn")))
+    for anchor, ev, cause, kind in sorted(cands, key=lambda c: -c[0]):  # 被弾に近い（新しい）判定を優先
+        for d in damage:
+            if d.round == ev.round and d.linked is None and 0 <= d.stage_timer - anchor <= DAMAGE_LINK_WINDOW:
+                d.linked, d.linked_kind, d.cause = ev, kind, cause
+                break
+
+
+def damage_detail(d: DamageEvent) -> str:
+    """被弾の状況（原因の補足）。"""
+    ja = LANG == "ja"
+    bits = []
+    if d.linked is not None and d.base_cause and d.base_cause not in ("busy", "trade", "beaten", "out_ranged", "after_blocked", "neutral"):
+        bits.append(damage_cause_label(d.base_cause))
+    if d.cause == "throw":
+        if d.wakeup:
+            bits.append("起き上がりに" if ja else "on wake-up")
+        elif d.after_block:
+            bits.append("ガード直後に" if ja else "right after blocking")
+        elif d.state in LEARN_BUSY:
+            bits.append("技を出しているところを" if ja else "while you were attacking")
+        elif d.state in ("WALK", "DUCK_WALK", "DASH", "KDASH"):
+            bits.append("歩き・ダッシュ中に" if ja else "while moving")
+    elif d.cause == "neutral":
+        s = (_NEUTRAL_JA if ja else _NEUTRAL_EN).get(d.state)
+        if s:
+            bits.append(s + ("に被弾" if ja else ""))
+    elif d.cause in ("beaten", "out_ranged", "whiff_punished", "after_blocked", "trade", "busy", "jump_in") and d.my_move_name:
+        bits.append((f"あなたの {d.my_move_name}" if ja else f"your {d.my_move_name}"))
+    elif d.cause == "jump_in":
+        if d.state == "DEF" or d.after_block:
+            bits.append("ガードしていた（めくり・着地下段など）" if ja else "you were blocking (cross-up, landing low, etc.)")
+        else:
+            s = (_NEUTRAL_JA if ja else _NEUTRAL_EN).get(d.state) or ({"DASH": "ダッシュ中", "KDASH": "ダッシュ中", "PARRY": "パリィ中"} if ja else
+                                                                    {"DASH": "dashing", "KDASH": "dashing", "PARRY": "parrying"}).get(d.state)
+            if s:
+                bits.append(s)
+    if d.jump_in and d.cause in ("wakeup", "trade", "throw"):
+        bits.append("ジャンプ攻撃で" if ja else "by a jump-in")
+    if d.drive_rush:
+        bits.append("相手はドライブラッシュから" if ja else "opponent came in with Drive Rush")
+    if d.counter and d.cause != "trade":
+        bits.append("カウンター" if ja else "counter hit")
+    if d.corner:
+        bits.append("画面端" if ja else "in the corner")
+    if d.burnout:
+        bits.append("バーンアウト中" if ja else "in Burnout")
+    return ("・" if ja else ", ").join(bits)
+
+
+def damage_advice(d: DamageEvent) -> str:
+    """取るべき行動。既存の判定と同じ場面のときだけ（その判定が計算した反撃・割り込み・打ち返しの技）。
+    状態から分けただけの被弾は、何をすべきだったかまでは断定しない。"""
+    ev = d.linked
+    if ev is None:
+        return ""
+    ja = LANG == "ja"
+    c = d.cause
+    if c == "punished":
+        adv = f"{-ev.advantage:+d}F" if ev.advantage is not None else "?"
+        mv = ev.blocked_move_name or (f"#{ev.blocked_action}" if ev.blocked_action is not None else "")
+        return f"{mv} はガードされると {adv}（確反あり）。使う場面・間合いを選ぶ" if ja else \
+            f"{mv} is {adv} on block (punishable). Choose when and where to use it"
+    if c == "interrupted":
+        return "キャンセルで続けた連携に隙間がある。続けずに止めるか、隙間の無い連携にする" if ja else \
+            "Your cancelled string has a gap. Stop earlier or use a gapless string"
+    if c == "minus_press":
+        adv = f"{-ev.advantage:+d}F" if ev.advantage is not None else ""
+        return f"自分 {adv}。ガードが正解" if ja else f"You were {adv}. Block instead"
+    if c == "slow_followup":
+        return "出し直しが遅い・届かない。間合いと出すタイミングを見直す" if ja else "Your follow-up was late or out of range"
+    if c in ("gap_crushed", "gap_hit"):
+        if c == "gap_hit" and ev.gap_outcome in ("trap", "delayed"):
+            return ""  # 暴れずに崩された（投げ・中段など）。ガードしていても防げない
+        if ev.gap_outcome in ("trap", "trap_crushed"):
+            return "フレームトラップ（間に合う技は無い）。ガードが正解" if ja else "Frame trap (nothing is fast enough). Block"
+        if ev.best_option:
+            return f"{ev.best_option} で割り込めた（隙間 {ev.gap_frames}F）" if ja else \
+                f"{ev.best_option} would have interrupted ({ev.gap_frames}F gap)"
+        return ""
+    if c == "mash_crushed":
+        beat = f"（相手の {ev.mash_beater} が先に当たる）" if ja and ev.mash_beater else \
+            (f" (the opponent's {ev.mash_beater} wins)" if ev.mash_beater else "")
+        return ("相手有利。ガードが正解" + beat) if ja else ("The opponent was plus. Block" + beat)
+    if c == "turn_lost":
+        if ev.turn_best:
+            return f"{ev.turn_best} なら先に当たった" if ja else f"{ev.turn_best} would have hit first"
+        return ""
+    return ""
+
+
+def damage_summary(damage: list) -> dict:
+    out: dict = {"count": len(damage), "total": sum(d.damage or 0 for d in damage), "causes": {}}
+    for d in damage:
+        c = out["causes"].setdefault(d.cause, {"n": 0, "damage": 0})
+        c["n"] += 1
+        c["damage"] += d.damage or 0
+    return out
+
+
 def load_excluded(path: str | None) -> dict:
     """キャラID(str) → 反撃に使わない技名の集合。"""
     try:
@@ -2481,6 +3531,8 @@ class SideReport:
     excluded: set = field(default_factory=set)
     opp_startup: int = DEFAULT_OPP_STARTUP  # 打ち返しの基準にした相手の最速技の発生
     attack_events: list = field(default_factory=list)  # 攻めの反省（自分の攻めのあと被弾した場面）
+    damage_events: list = field(default_factory=list)  # 被弾（相手の攻撃を食らい始めた場面）
+    reactions: list = field(default_factory=list)      # 見てから反応できた場面（ReactEvent。余裕F が足りない場面も含む）
 
 
 def collect_hit_table(rep: Replay, rounds: dict, side: int, move_names: dict) -> dict:
@@ -2584,6 +3636,22 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
             if aid is None:
                 return None
             return move_label(my_namer.label(aid) or my_moves.get(int(aid)))
+        tiers = reaction_tiers(cfg, is_live_capture(rep.info))
+        di_reach = impact_reach(db, cid, cfg)
+        opp_learned_startups = db.startups(opp_cid) if opp_cid is not None else {}
+        fd_opp_moves = {m["name"]: m for m in (framedata.get(str(opp_cid)) or {}).get("moves", [])} if opp_cid is not None else {}
+
+        def fd_of(aid):   # 相手の技の公式フレームデータ（技名が分からなければ None）
+            off = opp_namer.official(aid) if aid is not None else None
+            return fd_opp_moves.get(off) if off else None
+
+        def opp_startup_of(aid):
+            if aid is None:
+                return None
+            if int(aid) in opp_learned_startups:
+                return opp_learned_startups[int(aid)]
+            m = fd_opp_moves.get(opp_namer.official(aid) or "")
+            return m.get("startup") if m else None
         for rno, frames in sorted(rounds.items()):
             for ev in find_block_events(rep, frames, side, cfg):
                 judge(ev, options)
@@ -2610,6 +3678,27 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
                 ev.punisher_move_name = opp_name(ev.punisher_action)
                 ev.turn_press_name = opp_name(ev.turn_press_action)
                 sr.attack_events.append(ev)
+            for d in find_damage_events(rep, frames, side):
+                d.attacker_move_name = opp_name(d.attacker_action)
+                d.my_move_name = my_name(d.my_action)
+                sr.damage_events.append(d)
+            reacts = find_strike_reactions(rep, frames, side, options, tiers, opp_startup_of) + \
+                find_impact_reactions(rep, frames, side, di_reach, tiers, fd_of)
+            for r in reacts:
+                r.opp_move_name = opp_name(r.opp_action)
+                r.note = react_note(r)
+            sr.reactions.extend(sorted(reacts, key=lambda r: r.stage_timer))
+        pairs = find_reads(sr.events, _move_names(rep, 1 - side), fd_of, options, db.read_conts(opp_cid), opp_name)
+        db.add_reads(f"{os.path.basename(rep.path)}:{side}", opp_cid, pairs)
+        # 普通に確反がある場面（ガードした必殺技に確反の見逃し・成功・要確認がある）は、インパクトの場面としては出さない
+        punish_at = [(e.round, e.stage_timer) for e in sr.events if e.outcome in ("missed", "punished", "unverified")]
+        sr.reactions = [r for r in sr.reactions if r.kind != "impact" or not any(
+            rr == r.round and r.stage_timer <= st <= (r.contact_st or r.stage_timer) for rr, st in punish_at)]
+        by_contact = {(r.round, r.contact_st): r for r in sr.reactions if r.kind == "strike" and r.contact_st is not None}
+        for e in sr.events:
+            if e.gap_contact_st is not None:
+                e.gap_react = by_contact.get((e.round, e.gap_contact_st))
+        link_damage_events(sr.damage_events, sr.events, sr.attack_events)
         sr.hit_table = collect_hit_table(rep, rounds, side, {**my_moves, **{a: move_label(my_namer.label(a)) for a in my_namer.internal}})
         reports.append(sr)
     return {
@@ -2621,6 +3710,8 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
         "has_boxes": has_boxes,
         "turn_min_advantage": _turn_min_advantage(cfg),
         "names_unknown": bool(rep.info.get("names_dropped")) and bool(my_names),
+        "round_meta": round_meta(rounds),
+        "reaction_tiers": reaction_tiers(cfg, is_live_capture(rep.info)),
     }
 
 
@@ -2665,6 +3756,8 @@ tr.t_whiff td{background:#22262e} .turn b{color:#6cb6ff}
 tr.m_crushed td{background:#3a2a1d} tr.m_lucky td{background:#33301d} .mash b{color:#ffa94d}
 tr.a_punished td{background:#3a1f22} tr.a_interrupted td,tr.a_slow_followup td{background:#2a2140} tr.a_minus_press td{background:#3a2a1d}
 .attack b{color:#ff8f8f}
+tr.x_missed td{background:#3a2420} tr.x_taken td,tr.x_handled td{background:#1d3324} h4{font-size:14px;margin:12px 0 4px;color:#aab}
+tr.r_won td{background:#1d3324} tr.r_lost td{background:#3a1f22} tr.r_even td{background:#22262e} .read b{color:#b3a6f5}
 td:first-child,th{white-space:nowrap} .nw{white-space:nowrap}
 .adv{font-weight:bold} .warn{background:#4a3b12;padding:8px 12px;border-radius:6px;margin:8px 0}
 details{margin-top:10px} summary{cursor:pointer;color:#9ab}
@@ -2992,13 +4085,28 @@ def _gap_rows(events) -> str:
             f"<td>{(GAP_JA if LANG == 'ja' else GAP_EN).get(ev.gap_outcome, ev.gap_outcome or '-')}</td>"
             f"<td>{html.escape(ev.best_option or '-')}</td>"
             f"<td>{html.escape(ev.defender_did or '-')}{L('（被弾）', ' (hit)') if ev.gap_hit else ''}</td>"
-            f"<td>{html.escape(_fmt_damage(ev) if ev.gap_outcome == 'interrupted' else (ev.note or ''))}</td></tr>"
+            f"<td>{html.escape(_fmt_damage(ev) if ev.gap_outcome == 'interrupted' else (ev.note or ''))}{_read_hint(ev)}{_react_hint(ev)}</td></tr>"
         )
     head = L("<tr><th></th><th>R</th><th>タイマー</th><th>相手の連携</th><th>隙間</th><th>距離</th>"
              "<th>結果</th><th>割り込めた技</th><th>あなたの行動</th><th>備考</th></tr>",
              "<tr><th></th><th>R</th><th>Timer</th><th>Opponent's string</th><th>Gap</th><th>Distance</th>"
              "<th>Result</th><th>Interrupt you had</th><th>What you did</th><th>Notes</th></tr>")
     return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _read_hint(ev) -> str:
+    """連携の隙間・打ち返しの表の備考に足す、読み合いのひとこと。"""
+    if not ev.read_kind or ev.read_kind == "delay":
+        return ""
+    ys = L("・", ", ").join(ev.read_to_names)
+    if READ_ROLE.get(ev.read_outcome) == "stopped":
+        t = L(f"読み合い: {ys} に続けられると打ち返しは潰される", f"A read: {ys} would catch your button")
+    elif ev.read_reward and (ev.read_cont_adv or 0) > 0:
+        t = L(f"読み合い: 相手が止めていたら打ち返し（あなた {ev.read_stop_adv:+d}F）。ガードすれば {ys} に確反（{ev.read_reward}）",
+              f"A read: had they stopped you were {ev.read_stop_adv:+d}F; blocking {ys} gives a punish ({ev.read_reward})")
+    else:
+        t = L(f"読み合い: 相手が止めていたら打ち返し（あなた {ev.read_stop_adv:+d}F）", f"A read: had they stopped you were {ev.read_stop_adv:+d}F")
+    return f" <span class=meta>（{html.escape(t)}）</span>" if LANG == "ja" else f" <span class=meta>({html.escape(t)})</span>"
 
 
 def _turn_rows(events) -> str:
@@ -3024,7 +4132,7 @@ def _turn_rows(events) -> str:
             f"<td>{'-' if ev.distance is None else f'{ev.distance:.2f}'}</td>"
             f"<td>{(TURN_JA if LANG == 'ja' else TURN_EN).get(ev.turn_outcome, ev.turn_outcome)}</td>"
             f"<td title='{html.escape(tip, quote=True)}'>{html.escape(ev.turn_best or '-')}</td>"
-            f"<td>{did}</td><td>{opp}</td><td>{html.escape(ev.turn_note or '')}</td></tr>"
+            f"<td>{did}</td><td>{opp}</td><td>{html.escape(ev.turn_note or '')}{_read_hint(ev)}</td></tr>"
         )
     head = L("<tr><th></th><th>R</th><th>タイマー</th><th>相手の技</th><th>フレーム</th><th>距離</th>"
              "<th>結果</th><th>先に当たる技</th><th>あなたの行動</th><th>相手の次の技</th><th>備考</th></tr>",
@@ -3144,6 +4252,135 @@ def _attack_section(sr) -> str:
     return "".join(out)
 
 
+def _read_rows(events) -> str:
+    rows = []
+    kinds = READ_KIND_JA if LANG == "ja" else READ_KIND_EN
+    for ev in events:
+        timer = ev.round_timer if ev.round_timer is not None else "-"
+        role = READ_ROLE.get(ev.read_outcome)
+        ys = L("・", ", ").join(html.escape(n) for n in ev.read_to_names)
+        if role == "stopped":
+            opp = L(f"止めた（あなた {ev.advantage:+d}F）", f"Stopped (you {ev.advantage:+d}F)")
+        else:
+            opp = L("続けた → ", "Continued → ") + ys + L(f"（隙間 {ev.gap_frames}F）", f" ({ev.gap_frames}F gap)")
+        if role == "stopped":
+            mine = html.escape((ev.turn_press_name or L("技", "a move")) + L(f"（{ev.turn_press_delay}F後）", f" ({ev.turn_press_delay}F after)")) \
+                if ev.turn_press_delay is not None else html.escape(ev.turn_did or "-")
+        else:
+            mine = html.escape(ev.defender_did or "-") + (L("（被弾）", " (hit)") if ev.gap_hit else "")
+        rows.append(
+            f"<tr class=r_{ev.read_result}>{_jump_cell(ev)}<td>R{ev.round + 1}</td><td>{timer}</td>"
+            f"<td>{kinds.get(ev.read_kind, ev.read_kind)}</td><td>{_fmt_blocked(ev)}</td><td>{opp}</td><td>{mine}</td>"
+            f"<td>{html.escape(read_outcome_label(ev.read_outcome, ev))}</td><td>{html.escape(ev.read_note or '')}</td></tr>")
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>種類</th><th>相手の技</th><th>相手の選択</th><th>あなたの行動</th>"
+             "<th>結果</th><th>読み合いの中身</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Kind</th><th>Opponent's move</th><th>Their choice</th><th>What you did</th>"
+             "<th>Result</th><th>The read</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _read_summary_table(groups) -> str:
+    rows = []
+    for g in groups:
+        conts = L("・", ", ").join(
+            html.escape(y) + f" {n}" + L("回", "×")
+            + (L(f"（ガードで相手 {-g['cont_adv'][y]:+d}F", f" (blocked: them {-g['cont_adv'][y]:+d}F") if y in g["cont_adv"] else "")
+            + ((L(f"・確反 {g['reward'][y]}", f", punish {g['reward'][y]}") if g["reward"].get(y) else "") + L("）", ")") if y in g["cont_adv"] else "")
+            for y, n in g["cont"].items()) or "-"
+        name = html.escape(g["name"]) if g["name"] else f"#{g['action']}"
+        adv = L(f"（あなた {g['stop_adv']:+d}F）", f" (you {g['stop_adv']:+d}F)") if g["stop_adv"] is not None else ""
+        rows.append(f"<tr><td>{name}</td><td class=num>{g['stop']}{adv}</td><td>{conts}</td>"
+                    f"<td class=num>{g['won']}</td><td class=num>{g['lost']}</td><td>{html.escape(read_tendency(g) or '-')}</td></tr>")
+    head = L("<tr><th>相手の技</th><th>止めた</th><th>続けた技</th><th>読み勝ち</th><th>読み負け</th><th>この試合の傾向</th></tr>",
+             "<tr><th>Opponent's move</th><th>Stopped</th><th>Continued into</th><th>Won</th><th>Lost</th><th>This match</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _read_section(sr) -> str:
+    reads = [e for e in sr.events if e.read_kind]
+    out = [L("<h3>読み合い（キャンセル・ターゲットコンボ・遅らせ）</h3>", "<h3>Reads (cancels, target combos, delays)</h3>")]
+    if not reads:
+        out.append(L("<p class=meta>読み合いの場面はありませんでした。</p>", "<p class=meta>No read situations found.</p>"))
+        return "".join(out)
+    won = sum(e.read_result == "won" for e in reads)
+    lost = sum(e.read_result == "lost" for e in reads)
+    out.append(L(f"<p class=meta>ガードさせて相手が不利になる技から、相手は「止める」か「必殺技へのキャンセル・ターゲットコンボの次の段で続ける」かを選べます。"
+                 f"止めたら打ち返せば勝ち、続けたら打ち返しは潰されます（続けた技がガードで不利なら、ガードして確反）。"
+                 f"遅らせ = 相手有利から次の技を遅らせて出した隙間。読み勝ち {won}・読み負け {lost}。</p>",
+                 f"<p class=meta>After a move that leaves them minus on block, the opponent can stop, or continue with a special/super cancel or the next "
+                 f"hit of a target combo. If they stop, pressing wins; if they continue, your button gets caught (and if the follow-up is minus on block, "
+                 f"blocking gets you a punish). Delay = a delayed next move from a plus situation. Won {won}, lost {lost}.</p>"))
+    groups = read_summary(reads)
+    if groups:
+        out.append(_read_summary_table(groups))
+    out.append(_read_rows(sorted(reads, key=lambda e: (e.round, e.stage_timer))))
+    return "".join(out)
+
+
+def reactions_shown(sr) -> list:
+    """「見てから反応できた場面」に出すもの（余裕F が「頑張れば」以上）。"""
+    return [r for r in getattr(sr, "reactions", ()) if r.tier != "none"]
+
+
+def _react_rows(rows, impact: bool) -> str:
+    out = []
+    for r in rows:
+        timer = r.round_timer if r.round_timer is not None else "-"
+        move = html.escape(r.opp_move_name) if r.opp_move_name else (f"#{r.opp_action}" if r.opp_action is not None else "-")
+        if r.opp_cancel:
+            move += L(" <span class=meta>（キャンセル・派生）</span>", " <span class=meta>(cancel/follow-up)</span>")
+        res = L("ほかの技で止めた", "Stopped it another way") if r.outcome == "handled" else \
+            (L("インパクトを当てた", "Landed the impact") if impact else L("見てから止めた", "Stopped it")) if r.outcome == "taken" \
+            else L("見逃し", "Missed")
+        what = L("ドライブインパクト", "Drive Impact") if impact else html.escape(r.best or "-")
+        out.append(f"<tr class=x_{r.outcome}>{_jump_cell(r)}<td>R{r.round + 1}</td><td>{timer}</td><td>{move}</td>"
+                   f"<td class=adv>{r.budget}F</td><td>{html.escape(react_tier_label(r.tier))}</td><td>{what}</td>"
+                   f"<td>{html.escape(r.my_did or '-')}</td><td>{res}</td><td>{html.escape(r.note)}</td></tr>")
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>相手の技</th><th>余裕</th><th>反応</th><th>押す技</th><th>あなたの行動</th><th>結果</th><th>備考</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Opponent's move</th><th>Window</th><th>Reaction</th><th>Press</th><th>What you did</th><th>Result</th><th>Notes</th></tr>")
+    return f"<table>{head}{''.join(out)}</table>"
+
+
+def _react_section(sr, tiers: dict, live: bool = False) -> str:
+    rows = reactions_shown(sr)
+    out = [L("<h3>見てから反応できた場面</h3>", "<h3>Reactable moments</h3>"),
+           L(f"<p class=meta>相手の技（キャンセル・派生を含む）が始まってから、何F 以内にボタンを押せば間に合ったか（余裕F）。"
+             f"人の反応はゲーム内のフレームで数えて 15〜20F 前後です（画面・入力の遅れを含む）。"
+             f"余裕 {tiers['easy']}F 以上 = 見てから余裕、{tiers['ok']}F 以上 = 見てから間に合う、{tiers['hard']}F 以上 = 頑張れば（待っていれば）。"
+             f"それより短い場面は出しません（punish_config.json の reaction_frames で変更）。"
+             + (f"オンライン対戦の記録なので、通信の遅れの分を足しています（reaction_live_extra）。" if live else "") +
+             f"インパクトは発生 {IMPACT_STARTUP}F・アーマーで {IMPACT_ARMOR_HITS} 発まで受けられるとして、相手がその技を出し終える前に当たり、届く場面です"
+             f"（アーマーで受けたときのヒットストップは、実際にガードしたときのものを使った見積もりです。相手がさらにキャンセルして逃げる場合や、アーマーを割る技は考えていません）。"
+             f"確反がある場面は、インパクトの表には出しません。</p>",
+             f"<p class=meta>How many frames after the opponent's move (including cancels and follow-ups) started you could still press a button in time (the window). "
+             f"Human reaction is roughly 15–20 game frames (including display and input lag). "
+             f"Window ≥ {tiers['easy']}F = easy on reaction, ≥ {tiers['ok']}F = reactable, ≥ {tiers['hard']}F = hard (if you're waiting for it). "
+             f"Shorter windows are not listed (change with reaction_frames in punish_config.json). "
+             + ("Online match: frames for network delay are added (reaction_live_extra). " if live else "") +
+             f"Drive Impact assumes {IMPACT_STARTUP}F startup and armor for up to {IMPACT_ARMOR_HITS} hits; listed when it would hit before the opponent finishes the move and reaches "
+             f"(armor hitstop is estimated from the hitstop of your actual block; further cancels to escape and armor-breaking moves are not considered). "
+             f"Moments with a regular punish are not listed for Drive Impact.</p>")]
+    strikes = [r for r in rows if r.kind == "strike"]
+    impacts = [r for r in rows if r.kind == "impact"]
+    out.append(L("<h4>見てから技で止められた</h4>", "<h4>Could stop it with a button on reaction</h4>"))
+    out.append(_react_rows(strikes, False) if strikes else L("<p class=meta>ありませんでした。</p>", "<p class=meta>None.</p>"))
+    out.append(L("<h4>見てからインパクトが確定した</h4>", "<h4>Drive Impact on reaction was guaranteed</h4>"))
+    out.append(_react_rows(impacts, True) if impacts else L("<p class=meta>ありませんでした。</p>", "<p class=meta>None.</p>"))
+    return "".join(out)
+
+
+def _react_hint(ev) -> str:
+    """連携の隙間の表の備考に足す、見てから間に合うかのひとこと。"""
+    r = getattr(ev, "gap_react", None)
+    if r is None or ev.gap_outcome not in ("interruptible", "crushed"):
+        return ""
+    if r.budget is None:
+        t = L("見てからは無理", "Not on reaction")
+    else:
+        t = L(f"見てから: {react_tier_label(r.tier)}（余裕 {r.budget}F）", f"On reaction: {react_tier_label(r.tier)} ({r.budget}F window)")
+    return f" <span class=meta>（{html.escape(t)}）</span>" if LANG == "ja" else f" <span class=meta>({html.escape(t)})</span>"
+
+
 def _mash_summary_table(groups) -> str:
     rows = []
     for g in groups:
@@ -3159,19 +4396,487 @@ def _mash_summary_table(groups) -> str:
     return f"<table>{head}{''.join(rows)}</table>"
 
 
+# ---- 被弾の表 ----
+
+def _damage_video(d, note: str = "") -> str:
+    title = f"R{d.round + 1} " + L(f"タイマー {d.round_timer}", f"timer {d.round_timer}") + " · " + damage_cause_label(d.cause) + \
+        (f" · {d.attacker_move_name}" if d.attacker_move_name else "")
+    return _video_button(d, None, lead=_VIDEO_DAMAGE[0] if _VIDEO else None, after=_VIDEO_DAMAGE[1] if _VIDEO else None,
+                         title=title, note=note)
+
+
+def _damage_rows(damage) -> str:
+    rows = []
+    title = L("対戦履歴でこの試合のリプレイを開いてから押してください", "Open this match's replay from the Battle Log first") if _LIVE_REPORT else _jump_title()
+    for d in damage:
+        timer = d.round_timer if d.round_timer is not None else "-"
+        detail = damage_detail(d)
+        advice = damage_advice(d)
+        note = " · ".join(x for x in (detail, (L("取るべき行動: ", "What to do: ") + advice) if advice else "") if x)
+        cls = "dl" if d.linked is not None else "dn"
+        rows.append(
+            f"<tr class={cls}><td class=nw><button class=jump title='{title}' data-r={d.round} data-st={d.stage_timer}>▶</button>"
+            f"{_damage_video(d, note)}</td>"
+            f"<td>R{d.round + 1}</td><td>{timer}</td>"
+            f"<td><b>{html.escape(damage_cause_label(d.cause))}</b></td>"
+            f"<td>{html.escape(detail or '-')}</td>"
+            f"<td>{_name_id(d.attacker_move_name, d.attacker_action)}</td>"
+            f"<td class=adv>{d.damage if d.damage is not None else '?'}</td>"
+            f"<td>{html.escape(advice or '-')}</td></tr>")
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>原因</th><th>状況</th><th>被弾した相手の技</th><th>ダメージ</th><th>取るべき行動</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Cause</th><th>Situation</th><th>Opponent's move</th><th>Damage</th><th>What to do</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _damage_section(sr) -> str:
+    dmg = sr.damage_events
+    sm = damage_summary(dmg)
+    out = [L(f"<h2>{html.escape(sr.name)}（{html.escape(sr.char)}）の被弾</h2>",
+             f"<h2>{html.escape(sr.name)} ({html.escape(sr.char)}) getting hit</h2>"),
+           "<div class=cards>"
+           f"<div class='card attack'><b>{sm['count']}</b>{L('被弾（コンボの始まり）', 'Times hit (combo starts)')}</div>"
+           f"<div class='card attack'><b>{sm['total']}</b>{L('受けたダメージ', 'Damage taken')}</div>"]
+    for c, v in sorted(sm["causes"].items(), key=lambda kv: (-kv[1]["n"], -kv[1]["damage"]))[:4]:
+        out.append(f"<div class=card><b>{v['n']}</b>{html.escape(damage_cause_label(c))}</div>")
+    out.append("</div>")
+    if not dmg:
+        out.append(L("<p class=meta>被弾はありませんでした。</p>", "<p class=meta>You didn't get hit.</p>"))
+        return "".join(out)
+    out.append(L("<p class=meta>相手の攻撃を食らい始めた場面です（コンボの2発目以降は数えません）。取るべき行動は、確反・割り込み・打ち返し・攻めの表と同じ場面のときだけ出します。"
+                 "それ以外は被弾したときの状態から分けた原因です。</p>",
+                 "<p class=meta>Moments where the opponent's attack started hitting you (later hits of a combo are not counted). "
+                 "\"What to do\" is shown only when the moment is also in the punish / gap / turn / offense tables; "
+                 "other causes are classified from your state when you got hit.</p>"))
+    out.append(_damage_rows(sorted(dmg, key=lambda d: (d.round, d.stage_timer))))
+    return "".join(out)
+
+
+# ---- タイムライン ----
+# 試合の流れの中に、レポートの各場面（被弾・確反・割り込み・打ち返し・暴れ・攻め）を並べる。
+# 種類ごとに段を分け（色だけに頼らない）、1秒以内に続いた場面はまとめて1つの「場面のまとまり」として扱う。
+
+TL_CATS = (("damage", "被ダメ", "Damage", "#338ced"), ("punish", "確定反撃", "Punish", "#e76624"),
+           ("gap", "割り込み", "Interrupt", "#00a888"), ("turn", "打ち返し", "Your turn", "#d28e05"),
+           ("mash", "暴れ", "Mashing", "#e24d8b"), ("attack", "攻め", "Offense", "#0aac23"),
+           ("read", "読み合い", "Reads", "#9887ef"), ("react", "見てから", "Reaction", "#eb6263"))
+TL_GROUP_SECONDS = 1.0   # この秒数以内に続いた場面は同じまとまり（同じ瞬間の複数の判定）
+HP_SAMPLE_FRAMES = 20
+
+
+def round_meta(rounds: dict) -> dict:
+    """ラウンドごとの始まりの stage_timer・長さ（秒）・体力の推移（[秒, P1, P2]）。"""
+    out = {}
+    for rno, frames in rounds.items():
+        if not frames:
+            continue
+        st0 = frames[0].stage_timer
+        hp = []
+        last = None
+        for i, f in enumerate(frames):
+            if i % HP_SAMPLE_FRAMES and i != len(frames) - 1:
+                continue
+            a, b = f.p[0].get("hp"), f.p[1].get("hp")
+            if a is None or b is None:
+                continue
+            row = [round((f.stage_timer - st0) / 60.0, 2), int(a), int(b)]
+            if last is None or row[1:] != last[1:] or i == len(frames) - 1:
+                hp.append(row)
+            last = row
+        mx = [max([r[1] for r in hp] or [0]), max([r[2] for r in hp] or [0])]
+        out[rno] = {"st0": st0, "dur": round((frames[-1].stage_timer - st0) / 60.0, 2), "hp": hp, "hpmax": mx}
+    return out
+
+
+def _tl_item(cat: str, ev, st: int, ok: bool, title: str, lines: list, advice: str, video: str, jump: str, size: float = 0) -> dict:
+    return {"c": cat, "ok": ok, "r": ev.round, "st": st, "title": title, "lines": [x for x in lines if x], "advice": advice or "",
+            "video": video, "jump": jump, "size": size, "timer": ev.round_timer}
+
+
+def _plain_move(name, aid) -> str:
+    return name or (f"#{aid}" if aid is not None else "?")
+
+
+def timeline_items(sr, result: dict) -> list:
+    """タイムラインに並べる場面。"""
+    items = []
+    ja = LANG == "ja"
+    min_adv = result.get("turn_min_advantage", TURN_MIN_ADVANTAGE)
+
+    def jump(ev, st):
+        title = L("対戦履歴でこの試合のリプレイを開いてから押してください", "Open this match's replay from the Battle Log first") if _LIVE_REPORT else _jump_title()
+        return f"<button class=jump title='{title}' data-r={ev.round} data-st={st}>▶</button>"
+
+    def vid(ev, st, title, note, dmg=False):
+        if not _VIDEO:
+            return ""
+        lead, after = (_VIDEO_DAMAGE if dmg else (None, None))
+        return _video_button(ev, st, lead=lead, after=after, title=title, note=note)
+
+    def add(cat, ev, st, ok, title, lines, advice, dmg=False, size=0):
+        head = f"R{ev.round + 1} " + L(f"タイマー {ev.round_timer}", f"timer {ev.round_timer}") + " · " + title
+        note = " · ".join(lines + ([L("取るべき行動: ", "What to do: ") + advice] if advice else []))
+        items.append(_tl_item(cat, ev, st, ok, title, lines, advice, vid(ev, st, head, note, dmg), jump(ev, st), size))
+
+    for d in sr.damage_events:
+        detail = damage_detail(d)
+        lines = [L("相手の技: ", "Opponent's move: ") + _plain_move(d.attacker_move_name, d.attacker_action)]
+        if detail:
+            lines.append(L("状況: ", "Situation: ") + detail)
+        add("damage", d, d.stage_timer, False,
+            damage_cause_label(d.cause) + (L(f"（{d.damage}ダメージ）", f" ({d.damage} damage)") if d.damage else ""),
+            lines, damage_advice(d), dmg=True, size=d.damage or 0)
+    outcome = OUTCOME_JA if ja else OUTCOME_EN
+    for e in sr.events:
+        if e.outcome in ("missed", "punished", "unverified"):
+            lines = [L("相手の技: ", "Opponent's move: ") + _plain_move(e.attacker_move_name, e.attacker_action)
+                     + (L(f"（相手 {-e.advantage:+d}F）", f" (opp {-e.advantage:+d}F)") if e.advantage is not None else "")]
+            if e.defender_did:
+                lines.append(L("あなたの行動: ", "What you did: ") + e.defender_did)
+            if e.outcome == "punished":
+                lines.append(_fmt_damage(e))
+            adv = "" if e.outcome == "punished" or not e.best_option else L(f"{e.best_option} で反撃できた", f"{e.best_option} would have punished")
+            add("punish", e, e.stage_timer, e.outcome == "punished", outcome.get(e.outcome, e.outcome), lines, adv)
+        if e.gap_outcome in ("interruptible", "crushed", "trap_crushed", "unverified", "interrupted"):
+            nxt = " → ".join([_plain_move(e.attacker_move_name, e.attacker_action)] + list(e.via_move_names)
+                             + [_plain_move(e.next_move_name, e.next_action)])
+            lines = [L("相手の連携: ", "Opponent's string: ") + nxt + (L(f"（隙間 {e.gap_frames}F）", f" ({e.gap_frames}F gap)") if e.gap_frames is not None else "")]
+            if e.defender_did:
+                lines.append(L("あなたの行動: ", "What you did: ") + e.defender_did + (L("（被弾）", " (hit)") if e.gap_hit else ""))
+            if e.gap_outcome == "trap_crushed" and e.read_reward and (e.read_cont_adv or 0) > 0:
+                adv = L(f"打ち返しは潰される。ガードして {e.read_to_names[0]} に確反（{e.read_reward}）",
+                        f"Your button gets caught. Block, then punish {e.read_to_names[0]} ({e.read_reward})")
+            elif e.gap_outcome == "trap_crushed":
+                adv = L("フレームトラップ（間に合う技は無い）。ガードが正解", "Frame trap (nothing is fast enough). Block")
+            elif e.gap_outcome == "interrupted" or not e.best_option:
+                adv = ""
+            else:
+                adv = L(f"{e.best_option} で割り込めた", f"{e.best_option} would have interrupted")
+            add("gap", e, e.stage_timer, e.gap_outcome == "interrupted", (GAP_JA if ja else GAP_EN).get(e.gap_outcome, e.gap_outcome), lines, adv)
+    for e in turn_focus([e for e in sr.events if e.turn_outcome], min_adv) + [e for e in sr.events if e.turn_outcome == "taken"]:
+        lines = [L("相手の技: ", "Opponent's move: ") + _plain_move(e.attacker_move_name, e.attacker_action)
+                 + (L(f"（あなた {e.advantage:+d}F）", f" (you {e.advantage:+d}F)") if e.advantage is not None else "")]
+        if e.turn_press_delay is not None:
+            lines.append(L("あなたの行動: ", "What you did: ") + _plain_move(e.turn_press_name, e.turn_press_action)
+                         + L(f"（{e.turn_press_delay}F後）", f" ({e.turn_press_delay}F after)"))
+        elif e.turn_did:
+            lines.append(L("あなたの行動: ", "What you did: ") + e.turn_did)
+        adv = "" if e.turn_outcome == "taken" or not e.turn_best else L(f"{e.turn_best} なら先に当たった", f"{e.turn_best} would have hit first")
+        add("turn", e, e.stage_timer, e.turn_outcome == "taken", (TURN_JA if ja else TURN_EN).get(e.turn_outcome, e.turn_outcome), lines, adv)
+    for e in mash_rows_of([e for e in sr.events if e.mash_outcome]):
+        lines = [L("最後にガードした技: ", "Last move you blocked: ") + _plain_move(e.blocked_move_name, e.blocked_action)
+                 + (L(f"（相手 {-e.advantage:+d}F）", f" (opp {-e.advantage:+d}F)") if e.advantage is not None else ""),
+                 L("あなたの行動: ", "What you did: ") + _plain_move(e.turn_press_name, e.turn_press_action)
+                 + L(f"（{e.turn_press_delay}F後）", f" ({e.turn_press_delay}F after)")]
+        adv = L("相手有利。ガードが正解", "The opponent was plus. Block") + \
+            (L(f"（相手の {e.mash_beater} が先に当たる）", f" (the opponent's {e.mash_beater} wins)") if e.mash_beater else "")
+        add("mash", e, e.stage_timer, False, (MASH_JA if ja else MASH_EN).get(e.mash_outcome, e.mash_outcome), lines, adv)
+    kinds = READ_KIND_JA if ja else READ_KIND_EN
+    for e in sr.events:
+        if not e.read_kind:
+            continue
+        lines = [L("相手の技: ", "Opponent's move: ") + _plain_move(e.blocked_move_name, e.blocked_action) + f"（{kinds.get(e.read_kind, e.read_kind)}）"]
+        if READ_ROLE.get(e.read_outcome) == "stopped":
+            lines.append(L(f"相手の選択: 止めた（あなた {e.advantage:+d}F）", f"Their choice: stopped (you {e.advantage:+d}F)"))
+            if e.turn_press_delay is not None:
+                lines.append(L("あなたの行動: ", "What you did: ") + _plain_move(e.turn_press_name, e.turn_press_action)
+                             + L(f"（{e.turn_press_delay}F後）", f" ({e.turn_press_delay}F after)"))
+            elif e.turn_did:
+                lines.append(L("あなたの行動: ", "What you did: ") + e.turn_did)
+        else:
+            lines.append(L("相手の選択: 続けた → ", "Their choice: continued → ") + L("・", ", ").join(e.read_to_names)
+                         + L(f"（隙間 {e.gap_frames}F）", f" ({e.gap_frames}F gap)"))
+            if e.defender_did:
+                lines.append(L("あなたの行動: ", "What you did: ") + e.defender_did + (L("（被弾）", " (hit)") if e.gap_hit else ""))
+        lines.append(e.read_note)
+        add("read", e, e.stage_timer, e.read_result == "won" or e.read_outcome == "blocked", read_outcome_label(e.read_outcome, e), lines, "")
+    for r in reactions_shown(sr):
+        move = _plain_move(r.opp_move_name, r.opp_action) + (L("（キャンセル・派生）", " (cancel/follow-up)") if r.opp_cancel else "")
+        lines = [L("相手の技: ", "Opponent's move: ") + move,
+                 L(f"余裕 {r.budget}F（{react_tier_label(r.tier)}）", f"{r.budget}F window ({react_tier_label(r.tier)})")]
+        if r.my_did:
+            lines.append(L("あなたの行動: ", "What you did: ") + r.my_did)
+        if r.kind == "impact":
+            title = L("見てからインパクト確定", "Drive Impact on reaction") if r.outcome == "missed" else \
+                L("ほかの技で止めた", "Stopped it another way") if r.outcome == "handled" else L("インパクトを当てた", "Landed the impact")
+        else:
+            title = L("見てから止められた", "Could stop it on reaction") if r.outcome == "missed" else L("見てから止めた", "Stopped it on reaction")
+        if r.note:
+            lines.append(r.note)
+        advice = None if r.outcome != "missed" else (L("見てからドライブインパクト", "Drive Impact on reaction") if r.kind == "impact"
+                                                    else L(f"見てから {r.best}", f"{r.best} on reaction"))
+        add("react", r, r.stage_timer, r.outcome != "missed", title, lines, advice)
+    for e in sr.attack_events:
+        lines = [L("あなたの技: ", "Your move: ") + _plain_move(e.blocked_move_name, e.blocked_action)]
+        opp = e.punisher_move_name or e.turn_press_name
+        opp_aid = e.punisher_action if e.punisher_move_name or e.punisher_action is not None else e.turn_press_action
+        if opp or opp_aid is not None:
+            lines.append(L("被弾した相手の技: ", "Opponent's move that hit you: ") + _plain_move(opp, opp_aid))
+        d = _DamageLike(e)
+        add("attack", e, attack_st(e), False,
+            (ATTACK_JA if ja else ATTACK_EN).get(e.atk_outcome, e.atk_outcome) + (L(f"（{e.atk_damage}ダメージ）", f" ({e.atk_damage} damage)") if e.atk_damage else ""),
+            lines, damage_advice(d))
+    return items
+
+
+class _DamageLike:
+    """攻めの反省の場面を damage_advice に渡すための入れ物。"""
+
+    def __init__(self, ev):
+        self.linked, self.cause = ev, ev.atk_outcome
+
+
+TL_CSS = """
+.tl{background:#1b1e25;border-radius:8px;padding:10px 12px;margin:8px 0 4px}
+.tlf{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;margin-bottom:8px}
+.tlf button.chip{background:#262b35;color:#ddd;border:1px solid #445;border-radius:14px;padding:2px 10px;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.tlf button.chip.off{opacity:.4;text-decoration:line-through}
+.tlf button.chip i{width:10px;height:10px;border-radius:50%;display:inline-block}
+.tlf .sp{flex:1}
+.tlround{display:flex;gap:8px;margin:6px 0 10px}
+.tlrn{width:28px;color:#9c9c9c;font-size:13px;padding-top:2px}
+.tlbody{flex:1;min-width:0}
+.tllane{display:flex;align-items:center;height:18px}
+.tlln{width:64px;flex:none;font-size:11px;color:#9c9c9c;text-align:right;padding-right:6px;white-space:nowrap;overflow:hidden}
+.tltrack{position:relative;flex:1;height:18px;border-bottom:1px solid #2a2e37}
+.tlhp{position:absolute;left:70px;right:0;top:0;bottom:0;pointer-events:none}
+.tlwrap{position:relative}
+.tlm{position:absolute;top:3px;width:12px;height:12px;margin-left:-6px;border-radius:50%;cursor:pointer;border:2px solid #1b1e25;
+  box-sizing:content-box;font-size:9px;line-height:12px;text-align:center;color:#fff;font-weight:bold}
+.tlm:hover,.tlm.sel{outline:2px solid #efefef;outline-offset:1px}
+.tlm.ok::after{content:'✓'}
+.tlm .n{position:absolute;top:-7px;right:-9px;background:#efefef;color:#111;border-radius:7px;font-size:9px;line-height:11px;padding:0 3px}
+.tlband{position:absolute;top:0;bottom:0;background:rgba(239,239,239,.10);border-left:1px solid rgba(239,239,239,.35);border-right:1px solid rgba(239,239,239,.35);pointer-events:none;display:none}
+.tlg{position:absolute;top:-1px;height:4px;background:#efefef;border-radius:2px;pointer-events:none;opacity:.55}
+.tlaxis{position:relative;height:14px;margin-left:106px;font-size:10px;color:#9c9c9c}
+.tlaxis span{position:absolute;transform:translateX(-50%)}
+.tllegend{font-size:11px;color:#9c9c9c;margin-left:106px}
+.tlpanel{margin-top:8px}
+.tlc{background:#20242d;border-left:4px solid #555;border-radius:6px;padding:6px 10px;margin:6px 0;font-size:13px}
+.tlc .h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tlc .tag{font-size:11px;border-radius:10px;padding:0 8px;color:#fff}
+.tlc .d{color:#c9ccd3;margin-top:3px}
+.tlc .a{margin-top:3px;color:#efefef} .tlc .a b{color:#53c556}
+.tlc.ok .h b::before{content:'✓ ';color:#53c556}
+.tlhint{color:#9c9c9c;font-size:12px}
+"""
+
+TL_JS = """
+<script>
+(function(){
+  const M = __TLMSG__, GROUP = __TLGROUP__;
+  const HIDE = 'kcb_tl_hide', OKK = 'kcb_tl_ok';
+  let hidden = new Set(JSON.parse(localStorage.getItem(HIDE) || '[]'));
+  let showOk = localStorage.getItem(OKK) !== '0';
+  const all = [];
+  function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function init(root){
+    const D = JSON.parse(root.querySelector('script.tldata').textContent);
+    const st = {root, D, sel: null};
+    all.push(st);
+    D.items.forEach((it, i) => { it.id = root.id + '-' + i; });
+    const cat = {}; D.cats.forEach((c, i) => { c.i = i; cat[c.k] = c; });
+    st.cat = cat;
+    const f = root.querySelector('.tlf');
+    D.cats.forEach(c => {
+      const n = D.items.filter(it => it.c === c.k).length;
+      const b = document.createElement('button');
+      b.className = 'chip'; b.dataset.k = c.k;
+      b.innerHTML = '<i style="background:' + c.color + '"></i>' + esc(c.label) + ' ' + n;
+      b.title = M.toggle;
+      f.appendChild(b);
+    });
+    f.insertAdjacentHTML('beforeend', '<span class=sp></span><label><input type=checkbox class=tlok> ' + esc(M.ok) + '</label>');
+    f.addEventListener('click', ev => {
+      const b = ev.target.closest('button.chip'); if (!b) return;
+      hidden.has(b.dataset.k) ? hidden.delete(b.dataset.k) : hidden.add(b.dataset.k);
+      localStorage.setItem(HIDE, JSON.stringify([...hidden]));
+      all.forEach(draw);
+    });
+    f.addEventListener('change', ev => {
+      if (!ev.target.classList.contains('tlok')) return;
+      showOk = ev.target.checked; localStorage.setItem(OKK, showOk ? '1' : '0');
+      all.forEach(draw);
+    });
+    root.addEventListener('click', ev => {
+      const m = ev.target.closest('.tlm'); if (!m) return;
+      select(st, +m.dataset.r, +m.dataset.g, true, m.dataset.c);
+    });
+    draw(st);
+  }
+  function visible(st){
+    return st.D.items.filter(it => !hidden.has(it.c) && (showOk || !it.ok));
+  }
+  function groups(st){
+    // ラウンドごとに、時間の近い場面（GROUP 秒以内に続くもの）を1つのまとまりにする
+    const out = {};
+    const vis = visible(st).slice().sort((a, b) => a.r - b.r || a.t - b.t || st.cat[a.c].i - st.cat[b.c].i);
+    vis.forEach(it => {
+      const gs = out[it.r] = out[it.r] || [];
+      const g = gs[gs.length - 1];
+      if (g && it.t - g.last <= GROUP) { g.items.push(it); g.last = it.t; }
+      else gs.push({items: [it], first: it.t, last: it.t});
+    });
+    return out;
+  }
+  function draw(st){
+    const {root, D} = st;
+    root.querySelectorAll('.tlf button.chip').forEach(b => b.classList.toggle('off', hidden.has(b.dataset.k)));
+    root.querySelector('.tlok').checked = showOk;
+    const cats = D.cats.filter(c => !hidden.has(c.k));
+    const G = groups(st); st.G = G;
+    const dur = Math.max(1, ...D.rounds.map(r => r.dur));
+    const pct = t => Math.min(100, Math.max(0, t / dur * 100));
+    let h = '';
+    D.rounds.forEach(r => {
+      const gs = G[r.r] || [];
+      h += '<div class=tlround><div class=tlrn>R' + (r.r + 1) + '</div><div class=tlbody><div class=tlwrap>';
+      // 体力の推移（自分 = 実線・相手 = 点線）
+      const W = 1000, H = 100;
+      const line = (k, mx) => r.hp.map(p => (p[0] / dur * W).toFixed(1) + ',' + (H - p[k] / Math.max(1, mx) * (H - 4) - 2).toFixed(1)).join(' ');
+      const me = D.me, op = 1 - D.me;
+      h += '<svg class=tlhp viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio=none>'
+        + '<polyline fill=none stroke="#9c9c9c" stroke-opacity=.55 stroke-width=1.5 vector-effect=non-scaling-stroke points="' + line(me + 1, r.hpmax[me]) + '"/>'
+        + '<polyline fill=none stroke="#9c9c9c" stroke-opacity=.45 stroke-width=1.5 stroke-dasharray="4 3" vector-effect=non-scaling-stroke points="' + line(op + 1, r.hpmax[op]) + '"/></svg>';
+      cats.forEach((c, ci) => {
+        h += '<div class=tllane><div class=tlln>' + esc(c.label) + '</div><div class=tltrack>';
+        if (ci === 0) {
+          gs.forEach((g, gi) => {
+            if (g.items.length > 1) h += '<span class=tlg style="left:' + pct(g.first) + '%;width:max(4px,' + (pct(g.last) - pct(g.first)) + '%)" title="' + esc(M.together.replace('{n}', g.items.length)) + '"></span>';
+            h += '<span class=tlband data-g=' + gi + ' style="left:calc(' + pct(g.first) + '% - 7px);width:calc(' + (pct(g.last) - pct(g.first)) + '% + 14px)"></span>';
+          });
+        } else {
+          gs.forEach((g, gi) => { h += '<span class=tlband data-g=' + gi + ' style="left:calc(' + pct(g.first) + '% - 7px);width:calc(' + (pct(g.last) - pct(g.first)) + '% + 14px)"></span>'; });
+        }
+        gs.forEach((g, gi) => {
+          const its = g.items.filter(it => it.c === c.k);
+          if (!its.length) return;
+          const t = its.reduce((s, it) => s + it.t, 0) / its.length;
+          const ok = its.every(it => it.ok);
+          const tip = its.map(it => 'R' + (r.r + 1) + ' ' + M.timer + ' ' + it.timer + ' · ' + it.title).join('\\n')
+            + (g.items.length > its.length ? '\\n' + M.others.replace('{n}', g.items.length - its.length) : '');
+          h += '<span class="tlm' + (ok ? ' ok' : '') + '" data-r=' + r.r + ' data-g=' + gi + ' data-c=' + c.k + ' style="left:' + pct(t) + '%;background:' + c.color + '" title="' + esc(tip) + '">'
+            + (its.length > 1 ? '<span class=n>' + its.length + '</span>' : '') + '</span>';
+        });
+        h += '</div></div>';
+      });
+      if (!cats.length) h += '<div class=tlhint>' + esc(M.nocat) + '</div>';
+      h += '</div></div></div>';
+    });
+    let ax = '';
+    for (let s = 0; s <= dur; s += 10) ax += '<span style="left:' + pct(s) + '%">' + s + M.sec + '</span>';
+    root.querySelector('.tlrows').innerHTML = h;
+    root.querySelector('.tlaxis').innerHTML = ax;
+    if (st.sel) {  // 選んでいたまとまりが、絞り込みのあとも残っていれば選び直す
+      const keep = st.sel.ids;
+      let found = null;
+      Object.entries(G).forEach(([r, gs]) => gs.forEach((g, gi) => { if (!found && g.items.some(it => keep.includes(it.id))) found = [+r, gi]; }));
+      if (found) select(st, found[0], found[1], false); else { st.sel = null; panel(st, null); }
+    } else panel(st, null);
+  }
+  function panel(st, g){
+    const p = st.root.querySelector('.tlpanel');
+    if (!g) { p.innerHTML = '<div class=tlhint>' + esc(M.hint) + '</div>'; return; }
+    p.innerHTML = g.items.map(it => {
+      const c = st.cat[it.c];
+      return '<div class="tlc' + (it.ok ? ' ok' : '') + '" style="border-left-color:' + c.color + '"><div class=h>'
+        + it.jump + it.video.replace('<button class=vid', '<button class=vid data-tl="' + it.id + '"')
+        + '<span class=tag style="background:' + c.color + '">' + esc(c.label) + '</span><b>' + esc(it.title) + '</b>'
+        + '<span class=meta>R' + (it.r + 1) + ' ' + esc(M.timer) + ' ' + esc(it.timer) + '</span></div>'
+        + (it.lines.length ? '<div class=d>' + it.lines.map(esc).join('<br>') + '</div>' : '')
+        + (it.advice ? '<div class=a><b>' + esc(M.advice) + '</b> ' + esc(it.advice) + '</div>' : '')
+        + '</div>';
+    }).join('') + (g.items.length > 1 ? '<div class=tlhint>' + esc(M.together.replace('{n}', g.items.length)) + '</div>' : '');
+  }
+  function select(st, r, gi, play, cat){
+    const g = (st.G[r] || [])[gi];
+    if (!g) return;
+    st.sel = {r, gi, ids: g.items.map(it => it.id)};
+    st.root.querySelectorAll('.tlm').forEach(m => m.classList.toggle('sel', +m.dataset.r === r && +m.dataset.g === gi));
+    st.root.querySelectorAll('.tlround').forEach((row, ri) => row.querySelectorAll('.tlband').forEach(b => {
+      b.style.display = (st.D.rounds[ri].r === r && +b.dataset.g === gi) ? 'block' : 'none'; }));
+    panel(st, g);
+    if (play) {
+      // 押した印の種類の場面から再生する
+      const first = g.items.find(it => it.c === cat && it.video) || g.items.find(it => it.video);
+      const b = first && st.root.querySelector('.tlpanel button.vid[data-tl="' + first.id + '"]');
+      if (b) b.click(); else st.root.querySelector('.tlpanel').scrollIntoView({block: 'nearest'});
+    }
+  }
+  // 動画の「次の場面・前の場面」: 絞り込みで見えている場面を時間順にたどる
+  window.kcbTlStep = function(btn, d){
+    const st = all.find(s => s.root.contains(btn)); if (!st) return null;
+    const order = []; Object.keys(st.G).sort((a, b) => a - b).forEach(r => st.G[r].forEach((g, gi) => g.items.forEach(it => order.push([+r, gi, it]))));
+    let i = order.findIndex(o => o[2].id === btn.dataset.tl);
+    for (i += d; i >= 0 && i < order.length; i += d) {
+      const [r, gi, it] = order[i];
+      if (!it.video) continue;
+      select(st, r, gi, false);
+      return st.root.querySelector('.tlpanel button.vid[data-tl="' + it.id + '"]');
+    }
+    return null;
+  };
+  document.querySelectorAll('.tl').forEach(init);
+})();
+</script>
+"""
+
+TL_MSG = {
+    "toggle": ("押すと表示・非表示を切り替え", "Click to show / hide"),
+    "ok": ("成功した場面も表示", "Show successes too"),
+    "timer": ("タイマー", "timer"),
+    "sec": ("秒", "s"),
+    "others": ("同じ時間に他の場面 {n} 件", "{n} more at the same time"),
+    "together": ("この時間に {n} 件の場面があります", "{n} moments at this time"),
+    "hint": ("印を押すと、その場面の動画を再生して原因と取るべき行動を表示します（同じ時間の場面はまとめて表示）。",
+             "Click a marker to play that moment and see the cause and what to do (moments at the same time are shown together)."),
+    "advice": ("取るべき行動:", "What to do:"),
+    "nocat": ("表示する種類がありません（上のボタンで選んでください）", "No categories selected (use the buttons above)"),
+}
+
+
+def _timeline_html(sr, result: dict, idx: int) -> str:
+    meta = result.get("round_meta") or {}
+    items = timeline_items(sr, result)
+    rounds = []
+    for rno in sorted(meta):
+        m = meta[rno]
+        rounds.append({"r": rno, "dur": m["dur"], "hp": m["hp"], "hpmax": m["hpmax"]})
+    for it in items:
+        m = meta.get(it["r"])
+        it["t"] = round((it.pop("st") - m["st0"]) / 60.0, 2) if m else 0.0
+    data = {"me": sr.side, "rounds": rounds, "items": items,
+            "cats": [{"k": k, "label": L(ja, en), "color": col} for k, ja, en, col in TL_CATS]}
+    js = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    return (L(f"<h2>{html.escape(sr.name)}（{html.escape(sr.char)}）のタイムライン</h2>",
+              f"<h2>{html.escape(sr.name)} ({html.escape(sr.char)}) timeline</h2>")
+            + f"<div class=tl id=tl{idx}><div class=tlf></div><div class=tlrows></div><div class=tlaxis></div>"
+            + "<div class=tllegend>" + L("灰色の線 = 体力（実線: 自分・点線: 相手）。上の白い線 = 同じ時間に複数の場面。",
+                                         "Gray lines = health (solid: you, dashed: opponent). White bar on top = several moments at the same time.") + "</div>"
+            + f"<div class=tlpanel></div><script type=application/json class=tldata>{js}</script></div>")
+
+
+def _timeline_js() -> str:
+    msg = {k: L(ja, en) for k, (ja, en) in TL_MSG.items()}
+    return (f"<style>{TL_CSS}</style>" + TL_JS.replace("__TLMSG__", json.dumps(msg, ensure_ascii=False).replace("</", "<\\/"))
+            .replace("__TLGROUP__", json.dumps(TL_GROUP_SECONDS)))
+
+
 def render_html(result: dict) -> str:
-    global _LIVE_REPORT, _VIDEO
+    global _LIVE_REPORT, _VIDEO, _VIDEO_DAMAGE
     rep: Replay = result["replay"]
     info = rep.info
     live = is_live_capture(info)
     _LIVE_REPORT = live
     _VIDEO = result.get("video")
+    if _VIDEO and _VIDEO.get("damage"):
+        _VIDEO_DAMAGE = tuple(_VIDEO["damage"])
     chars = ",".join(str(int(c)) for c in (rep.char_id(0), rep.char_id(1)) if c is not None) if live or not _jump_replay_id(info) else ""
     rid = html.escape(str(info.get('replay_id') or ''))
     parts = [f"<!doctype html><html lang={LANG}><meta charset=utf-8><title>{APP_NAME} {rid}</title><style>{CSS}</style>"
              f"<body data-replay='{html.escape(_jump_replay_id(info), quote=True)}' data-chars='{chars}'"
              f" data-video='{html.escape(_VIDEO['src'], quote=True) if _VIDEO else ''}'>"
-             f"<a class=back href='/'>{L('← レポート一覧に戻る', '← Back to report list')}</a>"]
+             f"<a class=back href='/'>{L('← レポート一覧に戻る', '← Back to report list')}</a> "
+             f"<a class=back href='/trends'>{L('負け方の傾向・推移 →', 'Trends →')}</a>"]
     sep = L(" ／ ", " / ")
     parts.append(f"<h1>{APP_NAME}{L(' <span class=meta>確反見逃しチェック</span>', '')}</h1><div class=meta>{html.escape(rep.name(0))} vs {html.escape(rep.name(1))}"
                  f"{sep}{L('オンライン対戦中に記録', 'Recorded live (online match)') if live else L('リプレイID', 'Replay ID') + ' ' + html.escape(str(info.get('replay_id') or '-'))}{sep}{L('保存', 'Saved')} {html.escape(str(info.get('saved_at') or '-'))}"
@@ -3207,6 +4912,8 @@ def render_html(result: dict) -> str:
         parts.append("<div class=warn>⚠ " + L("行動状態の名前（act_st）が取得できなかったため、硬直の判定精度が落ちています。",
                                               "Action state names (act_st) were not captured, so recovery detection is less accurate.") + "</div>")
 
+    for i, sr in enumerate(result["sides"]):
+        parts.append(_timeline_html(sr, result, i))
     for sr in result["sides"]:
         evs = sr.events
         missed = [e for e in evs if e.outcome == "missed"]
@@ -3234,6 +4941,8 @@ def render_html(result: dict) -> str:
                      f"<div class='card turn'><b>{len(turn_could)}</b>{L('打ち返せた', 'Could take turn')}</div>"
                      f"<div class=card><b>{len(turn_taken)}</b>{L('打ち返し成功', 'Took your turn')}</div>"
                      f"<div class='card mash'><b>{len(mashed)}</b>{L('不利で暴れた', 'Mashed while minus')}</div>"
+                     + (f"<div class='card read'><b>{sum(e.read_result == 'lost' for e in evs)}</b>{L('読み負け', 'Lost reads')}</div>" if any(e.read_kind for e in evs) else "")
+                     + (f"<div class=card><b>{sum(r.outcome == 'missed' for r in reactions_shown(sr))}</b>{L('見てから間に合った', 'Reactable, missed')}</div>" if reactions_shown(sr) else "") +
                      f"<div class=card><b>{len(evs)}</b>{L('ガード回数', 'Blocks')}</div></div>")
         focus = sorted(missed + punished + unverified, key=lambda e: (e.round, e.stage_timer))
         if focus:
@@ -3261,6 +4970,8 @@ def render_html(result: dict) -> str:
             parts.append(L(f"<details><summary>打ち返しの場面すべて（{len(turn_evs)}件・成功を含む）</summary>",
                            f"<details><summary>All turn-taking moments ({len(turn_evs)}, including successes)</summary>")
                          + f"{_turn_rows(sorted(turn_evs, key=lambda e: (e.round, e.stage_timer)))}</details>")
+        parts.append(_read_section(sr))
+        parts.append(_react_section(sr, result.get("reaction_tiers") or REACTION_FRAMES, live))
         parts.append(L("<h3>不利なのに暴れた（相手の番で技を出した）</h3>", "<h3>Mashing while minus (pressing on the opponent's turn)</h3>"))
         groups = mash_summary(evs)
         if groups:
@@ -3293,6 +5004,7 @@ def render_html(result: dict) -> str:
                            "<table><tr><th>ID</th><th>Move</th><th>Count</th><th>Max distance</th><th>Min frame at contact (≈startup)</th></tr>")
                          + f"{rows}</table></details>")
         parts.append(_attack_section(sr))
+        parts.append(_damage_section(sr))
     parts.append(L("<p class=meta>フレーム = ガードを解いた瞬間に相手があと何F動けないか。距離は両者の中心間（2.0 ≒ トレモの1マス）。"
                  "要確認 = 実測済みの技では届かないが、まだ実測していない技なら届いたかもしれない場面。"
                  "隙間 = 相手が攻撃を続けたまま、ガード硬直が明けてから次の攻撃が当たるまでのF数（このリプレイで実際に出たタイミング）。"
@@ -3329,6 +5041,7 @@ def render_html(result: dict) -> str:
                  "Press ▶ to jump the replay running in SF6 to just before that moment (only in reports opened through the watcher).</p>")
                  + f"<p class=meta>{APP_NAME} v{__version__}</p>")
     parts.append(_jump_js())
+    parts.append(_timeline_js())
     parts.append(_newreport_js(False))
     if _VIDEO:
         parts.append(_video_player_html(_VIDEO))
@@ -3362,6 +5075,8 @@ VIDEO_DEFAULTS = {
     "offset_ms": 50,           # 画面に出るまでの遅れの補正（ミリ秒）
     "lead_seconds": 1.5,       # 🎬 で場面の何秒前から再生するか
     "after_seconds": 2.5,      # 場面の何秒後まで再生するか
+    "damage_lead_seconds": 2.0,   # 被弾の場面は何秒前から
+    "damage_after_seconds": 2.0,  # 被弾の場面は何秒後まで
 }
 
 
@@ -3427,6 +5142,7 @@ def video_for_report(rep: Replay, video_dir: str, cfg: dict) -> dict | None:
         return None
     return {"src": "videos/" + meta["file"], "full": full, "clips": clips or [], "times": times,
             "lead": float(vcfg.get("lead_seconds", 1.5)), "after": float(vcfg.get("after_seconds", 2.5)),
+            "damage": (float(vcfg.get("damage_lead_seconds", 2.0)), float(vcfg.get("damage_after_seconds", 2.0))),
             "fps": int(vcfg.get("fps") or 60)}
 
 
@@ -3454,12 +5170,21 @@ def video_focus_keys(result: dict) -> set:
                 keys.add((e.round, e.stage_timer))
         for e in getattr(sr, "attack_events", ()):
             keys.add((e.round, attack_st(e)))
+        for r in reactions_shown(sr):
+            keys.add((r.round, r.stage_timer))
     return keys
 
 
+def damage_focus_keys(result: dict) -> set:
+    """被弾の場面（前後 damage_lead_seconds / damage_after_seconds 秒を残す）。"""
+    return {(d.round, d.stage_timer) for sr in result["sides"] for d in getattr(sr, "damage_events", ())}
+
+
 def clip_ranges(times: list, lead: float, after: float) -> list:
-    """場面の時刻（秒）から、残す範囲 [(始め, 終わり)] を作る。キーフレーム（0.5秒ごと）の分だけ余裕を持たせ、近いものはつなげる。"""
-    spans = sorted((max(0.0, t - lead - 0.7), t + after + 0.6) for t in times if t >= 0)
+    """場面の時刻（秒）から、残す範囲 [(始め, 終わり)] を作る。キーフレーム（0.5秒ごと）の分だけ余裕を持たせ、近いものはつなげる。
+    times の要素は秒か、(秒, その場面の lead, after)。"""
+    norm = [t if isinstance(t, tuple) else (t, lead, after) for t in times]
+    spans = sorted((max(0.0, t - a - 0.7), t + b + 0.6) for t, a, b in norm if t >= 0)
     merged = []
     for a, b in spans:
         if merged and a - merged[-1][1] < 1.5:
@@ -3525,6 +5250,8 @@ def prepare_video(result: dict, video_dir: str, cfg: dict) -> dict | None:
         ffmpeg = find_ffmpeg(vcfg)
         times = video_times(rep, meta, vcfg)
         wanted = [times[k] for k in video_focus_keys(result) if k in times]
+        dl, da = float(vcfg.get("damage_lead_seconds", 2.0)), float(vcfg.get("damage_after_seconds", 2.0))
+        wanted += [(times[k], dl, da) for k in damage_focus_keys(result) if k in times]
         ranges = clip_ranges(wanted, float(vcfg.get("lead_seconds", 1.5)), float(vcfg.get("after_seconds", 2.5)))
         clips = cut_clips(ffmpeg, video_dir, session, ranges) if ffmpeg else None
         if clips is not None:
@@ -3567,7 +5294,12 @@ def wait_video_ready(video_dir: str, capture_path: str, timeout: float = 60.0) -
 _VIDEO: dict | None = None  # 描画中のレポートの動画（video_for_report の戻り値）
 
 
-def _video_button(ev, st: int | None = None) -> str:
+_VIDEO_DAMAGE = (2.0, 2.0)  # 被弾の場面は前後何秒を再生するか（video.damage_lead_seconds / damage_after_seconds）
+
+
+def _video_button(ev, st: int | None = None, lead: float | None = None, after: float | None = None,
+                  title: str | None = None, note: str | None = None) -> str:
+    """🎬。lead / after を渡すと、その場面だけ再生する範囲を変える。title / note は動画の上に出す説明。"""
     if not _VIDEO:
         return ""
     t = _VIDEO["times"].get((ev.round, ev.stage_timer if st is None else st))
@@ -3575,8 +5307,17 @@ def _video_button(ev, st: int | None = None) -> str:
     if target is None:
         return ""
     src, local = target
+    extra = ""
+    if lead is not None:
+        extra += f" data-lead={float(lead):.2f}"
+    if after is not None:
+        extra += f" data-after={float(after):.2f}"
+    if title:
+        extra += f" data-title='{html.escape(title, quote=True)}'"
+    if note:
+        extra += f" data-note='{html.escape(note, quote=True)}'"
     return (f"<button class=vid title='{L('録画でこの場面を再生', 'Play this moment from the recording')}' "
-            f"data-src='{html.escape(src, quote=True)}' data-vt={local:.3f}>🎬</button>")
+            f"data-src='{html.escape(src, quote=True)}' data-vt={local:.3f}{extra}>🎬</button>")
 
 
 VIDEO_CSS = """
@@ -3597,6 +5338,7 @@ button.vid:hover{background:#6a3d86}
 #vmodal #vpos.at{background:#7a2020;color:#fff}
 #vmodal .vhelp{color:#89a;font-size:12px;margin-top:6px}
 #vmodal .verr{color:#ff9a9a;margin:6px 0;display:none}
+#vmodal .vnote{color:#dfe3ea;background:#222733;border-radius:6px;padding:6px 10px;margin:0 0 8px;font-size:13px;display:none}
 """
 
 VIDEO_JS = """
@@ -3606,6 +5348,7 @@ VIDEO_JS = """
   if (!document.body.dataset.video) return;
   const modal = document.getElementById('vmodal'), v = document.getElementById('vplayer');
   const pos = document.getElementById('vpos'), title = document.getElementById('vtitle'), err = document.getElementById('verr');
+  const note = document.getElementById('vnote');
   const bar = document.getElementById('vbar'), fill = bar.querySelector('i'), mark = bar.querySelector('b');
   const ofsEl = document.getElementById('vofs'), speed = document.getElementById('vspeed'), loop = document.getElementById('vloop');
   const FPS = CFG.fps, KEY = 'kcb_video_offset';
@@ -3614,6 +5357,7 @@ VIDEO_JS = """
   const at = () => +cur.dataset.vt + ofs / FPS;
   function showOfs(){ ofsEl.textContent = (ofs > 0 ? '+' : '') + ofs + 'F'; }
   function rowText(btn){
+    if (btn.dataset.title) return btn.dataset.title;
     const tr = btn.closest('tr');
     return tr ? [...tr.cells].slice(1, 6).map(c => c.textContent.trim()).filter(Boolean).join('  ·  ') : '';
   }
@@ -3631,7 +5375,8 @@ VIDEO_JS = """
     raf = requestAnimationFrame(draw);
   }
   function clip(play){
-    a = Math.max(0, at() - CFG.lead); b = at() + CFG.after;
+    const lead = cur.dataset.lead ? +cur.dataset.lead : CFG.lead, after = cur.dataset.after ? +cur.dataset.after : CFG.after;
+    a = Math.max(0, at() - lead); b = at() + after;
     if (v.duration) b = Math.min(b, v.duration - 0.02);
     v.currentTime = a;
     if (play) v.play().catch(() => {});
@@ -3639,6 +5384,7 @@ VIDEO_JS = """
   function open(btn){
     cur = btn; err.style.display = 'none';
     title.textContent = rowText(btn);
+    note.textContent = btn.dataset.note || ''; note.style.display = btn.dataset.note ? 'block' : 'none';
     modal.classList.add('open');
     if (v.getAttribute('src') !== btn.dataset.src) {  // 場面ごとに切り出したファイル
       v.setAttribute('src', btn.dataset.src);
@@ -3652,6 +5398,7 @@ VIDEO_JS = """
   function close(){ v.pause(); modal.classList.remove('open'); cancelAnimationFrame(raf); cur = null; }
   function step(n){ v.pause(); v.currentTime = Math.max(0, v.currentTime + n / FPS); }
   function sibling(d){
+    if (cur.dataset.tl && window.kcbTlStep) { const nb = window.kcbTlStep(cur, d); if (nb) open(nb); return; }
     const list = [...(cur.closest('table') || document).querySelectorAll('button.vid')];
     const i = list.indexOf(cur) + d;
     if (i >= 0 && i < list.length) open(list[i]);
@@ -3719,6 +5466,7 @@ def _video_player_html(video: dict) -> str:
     speeds = "".join(f"<option value={x}{' selected' if x == '1' else ''}>{x}x</option>" for x in ("0.25", "0.5", "1"))
     return (f"<style>{VIDEO_CSS}</style><div id=vmodal><div class=vbox>"
             f"<div class=vhead><span id=vtitle></span><button data-va=close style='background:none;border:0;color:#ccc;font-size:18px;cursor:pointer'>✕</button></div>"
+            f"<div id=vnote class=vnote></div>"
             f"<video id=vplayer preload=metadata playsinline></video>"
             f"<div id=verr class=verr></div>"
             f"<div id=vbar class=vbar title='{L('クリックで移動（赤線が場面）', 'Click to seek (red line = the moment)')}'><i></i><b></b></div>"
@@ -4094,17 +5842,59 @@ def load_config(path: str) -> dict:
         return json.load(f)
 
 
+_FD_CACHE: dict = {}
+
+
+def framedata_for(cfg: dict) -> dict:
+    path = cfg.get("framedata") or DEFAULT_FRAMEDATA
+    if path not in _FD_CACHE:
+        _FD_CACHE[path] = load_framedata(path)
+    return _FD_CACHE[path]
+
+
+def report_name_of(capture: str) -> str:
+    return os.path.splitext(os.path.basename(capture))[0] + ".html"
+
+
 def write_report(path: str, cfg: dict, out_dir: str, moves_dir: str | None,
-                 db: LearnedDB | None = None) -> tuple[str, dict]:
+                 db: LearnedDB | None = None, history: "MatchHistory | None" = None,
+                 data_dir: str | None = None) -> tuple[str, dict]:
+    """history を渡すと、この試合を試合をまたいだ集計に加えて、トレモ練習リスト（レポートのフォルダと data_dir）を書き直す。"""
     result = analyze(path, cfg, moves_dir, learned=db)
     if db is not None:
         db.save()
     result["video"] = prepare_video(result, video_dir_of(out_dir), cfg)
     os.makedirs(out_dir, exist_ok=True)
-    out = os.path.join(out_dir, os.path.splitext(os.path.basename(path))[0] + ".html")
+    out = os.path.join(out_dir, report_name_of(path))
     with open(out, "w", encoding="utf-8") as f:
         f.write(render_html(result))
+    if history is not None:
+        history.add(result, path, report_name_of(path))
+        history.save()
+        write_training_list(history, cfg, framedata_for(cfg), [out_dir, data_dir])
     return out, result
+
+
+def backfill_history(history: "MatchHistory", captures: list, cfg: dict, moves_dir: str | None,
+                     db: LearnedDB | None, log=print) -> int:
+    """まだ集計していない過去の記録を解析して、試合をまたいだ集計に加える（レポートは作り直さない）。"""
+    todo = history.missing(captures)
+    if not todo:
+        return 0
+    log(L(f"過去の記録 {len(todo)} 件を傾向の集計に加えています（1件 0.5 秒ほど）…",
+          f"Adding {len(todo)} earlier captures to the trends (about 0.5 s each)…"))
+    done = 0
+    for i, p in enumerate(todo):
+        try:
+            history.add(analyze(p, cfg, moves_dir, learned=db), p, report_name_of(p))
+            done += 1
+        except Exception:
+            continue
+        if (i + 1) % 25 == 0:
+            history.save()
+            log(f"  {i + 1} / {len(todo)}")
+    history.save()
+    return done
 
 
 def summary_line(result: dict) -> str:
@@ -4169,7 +5959,577 @@ def render_index(report_dir: str) -> str:
     )
     return (f"<!doctype html><html lang={LANG}><meta charset=utf-8><title>{APP_NAME} {L('レポート一覧', 'reports')}</title><style>{CSS}</style><body>"
             f"<h1>{APP_NAME} — {L('レポート一覧', 'reports')}</h1>"
+            f"<a class=back href='/trends'>{L('負け方の傾向・推移・トレモ練習リスト →', 'Trends and training list →')}</a>"
             f"<table><tr><th>{L('日時', 'Date')}</th><th>{L('レポート', 'Report')}</th></tr>{rows}</table>{_newreport_js(True)}</body></html>")
+
+
+# ---------------------------------------------------------------------------
+# 試合をまたいだ集計（負け方の傾向・推移・トレモ練習リスト）
+#   解析した試合ごとに要約を match_history.json に貯める。どちらが自分かは集計するときに決める
+#   （名前が一致する側。名前の無い記録は、自分が使っているキャラから推定する）。
+# ---------------------------------------------------------------------------
+
+DEFAULT_HISTORY = os.path.join(HERE, "match_history.json")
+HISTORY_VERSION = 3  # 2: 被弾の原因に「ジャンプ攻撃を食らった」を追加 / 3: 読み合い（キャンセル・ターゲットコンボ）を追加
+TRAINING_FILE = "kcb_training_list.json"   # トレモ練習リスト（reframework/data とレポートのフォルダに書く）
+TRAINING_FORMAT_VERSION = 1
+MAIN_CHAR_SHARE = 0.25   # 名前の分からない試合: 全試合のこの割合以上に出てくるキャラを自分のキャラとみなす
+MAIN_CHAR_MIN = 3
+
+
+def _r2(v):
+    return None if v is None else round(float(v), 2)
+
+
+def side_summary(rep: Replay, sr, min_adv: int) -> dict:
+    """1試合・1人分の要約（集計と練習リスト用）。"""
+    opp = 1 - sr.side
+    opp_int = _move_names(rep, opp)
+    evs = sr.events
+
+    def internal(aid):
+        return opp_int.get(int(aid)) if aid is not None else None
+
+    train = []
+    for e in evs:
+        base = {"r": e.round, "st": e.stage_timer, "opp_action": e.attacker_action, "opp_internal": internal(e.attacker_action),
+                "opp_move": e.attacker_move_name, "dist": _r2(e.distance)}
+        if e.outcome in ("missed", "punished"):
+            train.append({**base, "type": "punish", "adv": e.advantage, "answer": e.best_option, "fastest": e.fastest_option,
+                          "ok": e.outcome == "punished"})
+        if e.gap_outcome in ("interruptible", "crushed", "interrupted"):
+            train.append({**base, "type": "interrupt", "next_action": e.next_action, "next_internal": internal(e.next_action),
+                          "next_move": e.next_move_name, "gap": e.gap_frames, "answer": e.best_option,
+                          "ok": e.gap_outcome == "interrupted"})
+        stopped_read = bool(e.read_kind) and READ_ROLE.get(e.read_outcome) == "stopped"
+        if e.turn_outcome in ("missed", "lost", "taken") and e.advantage is not None and e.advantage >= min_adv and not stopped_read:
+            train.append({**base, "type": "turn", "adv": e.advantage, "answer": e.turn_best, "ok": e.turn_outcome == "taken"})
+        if e.read_kind and e.read_kind != "delay":
+            cont = READ_ROLE.get(e.read_outcome) == "continued"
+            train.append({**base, "type": "read", "opp_action": e.blocked_action, "opp_internal": internal(e.blocked_action),
+                          "opp_move": e.blocked_move_name, "kind": e.read_kind, "role": "continued" if cont else "stopped",
+                          "outcome": e.read_outcome, "adv": e.read_stop_adv,
+                          "next_action": e.next_action if cont else None, "next_internal": internal(e.next_action) if cont else None,
+                          "next_move": e.read_to_names[0] if cont and e.read_to_names else None, "followups": list(e.read_to_names),
+                          "gap": e.gap_frames if cont else None, "cont_adv": e.read_cont_adv if cont else None,
+                          "answer": e.read_reward if cont else e.turn_best, "ok": e.read_result != "lost"})
+        if e.turn_scanned and e.outcome == "not_punishable" and e.advantage is not None and e.advantage <= 0:
+            train.append({"r": e.round, "st": e.stage_timer, "type": "block", "opp_action": e.blocked_action,
+                          "opp_internal": internal(e.blocked_action), "opp_move": e.blocked_move_name, "dist": _r2(e.distance),
+                          "adv": e.advantage, "answer": e.mash_beater, "ok": not e.mash_outcome})
+    for r in reactions_shown(sr):
+        train.append({"r": r.round, "st": r.stage_timer, "type": "react" if r.kind == "strike" else "impact",
+                      "opp_action": r.opp_action, "opp_internal": internal(r.opp_action), "opp_move": r.opp_move_name,
+                      "cancel": r.opp_cancel, "window": r.budget, "tier": r.tier,
+                      "answer": r.best if r.kind == "strike" else "DRIVE_IMPACT", "ok": r.outcome != "missed"})
+    for d in sr.damage_events:
+        if d.linked is None:
+            train.append({"r": d.round, "st": d.stage_timer, "type": "defense", "cause": d.cause, "opp_action": d.attacker_action,
+                          "opp_internal": d.attacker_internal, "opp_move": d.attacker_move_name, "damage": d.damage, "ok": False})
+    gap_ch = [e for e in evs if e.gap_outcome in ("interruptible", "crushed", "interrupted")]
+    turn_ch = [e for e in turn_focus([e for e in evs if e.turn_outcome], min_adv) if e.turn_outcome in ("missed", "lost")]
+    att = attack_summary(sr.attack_events)
+    return {
+        "side": sr.side, "char_id": sr.char_id, "opp_char_id": rep.char_id(opp),
+        "punish": {"missed": sum(e.outcome == "missed" for e in evs), "punished": sum(e.outcome == "punished" for e in evs),
+                   "unverified": sum(e.outcome == "unverified" for e in evs)},
+        "gap": {"chances": len(gap_ch), "taken": sum(e.gap_outcome == "interrupted" for e in gap_ch)},
+        "turn": {"missed": len(turn_ch), "taken": sum(e.turn_outcome == "taken" for e in evs)},
+        "mash": sum(1 for e in evs if e.mash_outcome),
+        "attack": {"count": att["total"], "damage": att["damage"]},
+        "damage": {"count": len(sr.damage_events), "total": sum(d.damage or 0 for d in sr.damage_events)},
+        "read": {"won": sum(e.read_result == "won" for e in evs if e.read_kind != "delay"),
+                 "lost": sum(e.read_result == "lost" for e in evs if e.read_kind != "delay")},
+        "reads": [[e.blocked_move_name or (f"#{e.blocked_action}" if e.blocked_action is not None else "?"),
+                   READ_ROLE.get(e.read_outcome), e.read_result, e.read_to_names[0] if e.read_to_names else None, e.read_kind]
+                  for e in evs if e.read_kind and e.read_kind != "delay"],
+        "hits": [{"cause": d.cause, "base": d.base_cause, "opp_action": d.attacker_action, "opp_internal": d.attacker_internal,
+                  "opp_move": d.attacker_move_name, "damage": d.damage, "r": d.round, "st": d.stage_timer} for d in sr.damage_events],
+        "train": train,
+    }
+
+
+def history_entry(result: dict, capture: str, report: str) -> dict:
+    rep: Replay = result["replay"]
+    info = rep.info
+    names = [info.get("p1_name"), info.get("p2_name")]
+    min_adv = result.get("turn_min_advantage", TURN_MIN_ADVANTAGE)
+    return {"v": HISTORY_VERSION, "capture": os.path.basename(capture), "report": report,
+            "saved_at": str(info.get("saved_at") or ""), "source": str(info.get("source") or ""),
+            "chars": [rep.char_id(0), rep.char_id(1)], "names": [n if isinstance(n, str) else None for n in names],
+            "sides": [side_summary(rep, sr, min_adv) for sr in result["sides"]]}
+
+
+class MatchHistory:
+    def __init__(self, path: str | None = None):
+        self.path = path
+        self.matches: dict = {}
+        if path and os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict) and isinstance(raw.get("matches"), dict):
+                    self.matches = {k: v for k, v in raw["matches"].items() if isinstance(v, dict)}
+            except (OSError, ValueError):
+                self.matches = {}
+
+    def add(self, result: dict, capture: str, report: str) -> None:
+        self.matches[os.path.basename(capture)] = history_entry(result, capture, report)
+
+    def missing(self, captures: list) -> list:
+        """まだ集計していない（または古い形式で集計した）記録ファイル。"""
+        return [p for p in captures if (self.matches.get(os.path.basename(p)) or {}).get("v") != HISTORY_VERSION]
+
+    def save(self) -> None:
+        if not self.path:
+            return
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"v": HISTORY_VERSION, "matches": self.matches}, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, self.path)
+
+
+TREND_SOURCES = ("online", "replay")  # 集計に使う試合（offline = CPU戦・トレモは既定では使わない）
+
+
+def trend_sources(cfg: dict) -> set:
+    v = cfg.get("trend_sources")
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, (list, tuple)) or not v:
+        return set(TREND_SOURCES)
+    return {str(x) for x in v}
+
+
+def _my_char_ids(cfg: dict) -> set:
+    out = set()
+    for v in cfg.get("my_characters") or []:
+        if isinstance(v, int) and not isinstance(v, bool):
+            out.add(v)
+        elif isinstance(v, str) and v.strip().isdigit():
+            out.add(int(v.strip()))
+    return out
+
+
+def my_sides(history: MatchHistory, cfg: dict) -> tuple[list, dict]:
+    """集計に使う（試合, 自分の側の要約, 推定か）の一覧（古い順）と、内訳。
+    名前が my_names と一致する側を自分とする。名前の分からない記録（オンライン対戦中・CPU戦など）は、
+    my_characters か、よく使っているキャラ（名前の分かる試合で使ったキャラ・全試合の MAIN_CHAR_SHARE 以上に出てくるキャラ）
+    が片方の側だけにいれば、その側を自分とみなす（ミラー戦は決められないので外す）。"""
+    names = {n.lower() for n in my_names_of(cfg)}
+    sources = trend_sources(cfg)
+    entries = sorted((e for e in history.matches.values() if (e.get("source") or "replay") in sources),
+                     key=lambda e: (e.get("saved_at") or "", e.get("capture") or ""))
+    by_name, unknown = [], []
+    for e in entries:
+        sides = {s.get("side"): s for s in e.get("sides") or [] if isinstance(s, dict)}
+        hit = [i for i, n in enumerate(e.get("names") or []) if isinstance(n, str) and n.lower() in names and i in sides]
+        has_names = any(isinstance(n, str) and n for n in (e.get("names") or []))
+        if len(hit) == 1:
+            by_name.append((e, sides[hit[0]], False))
+        elif not has_names or not names:  # 名前の無い記録（または my_names 未設定）は、キャラから推定する
+            unknown.append((e, sides))
+        # 名前があって一致しない（他の人のリプレイ）・両方一致する記録は使わない
+    mains = _my_char_ids(cfg)
+    if not mains:
+        mains = {s.get("char_id") for _, s, _ in by_name}
+        counts: dict = {}
+        for e in entries:
+            for c in set(e.get("chars") or []):
+                counts[c] = counts.get(c, 0) + 1
+        for c, n in counts.items():
+            if n >= MAIN_CHAR_MIN and n >= MAIN_CHAR_SHARE * len(entries):
+                mains.add(c)
+    mains.discard(None)
+    out = list(by_name)
+    skipped = 0
+    for e, sides in unknown:
+        cands = [s for s in sides.values() if s.get("char_id") in mains]
+        if len(cands) == 1 and len({s.get("char_id") for s in sides.values()}) == len(sides):
+            out.append((e, cands[0], True))
+        else:
+            skipped += 1
+    out.sort(key=lambda t: (t[0].get("saved_at") or "", t[0].get("capture") or ""))
+    return out, {"named": len(by_name), "guessed": len(out) - len(by_name), "skipped": skipped, "mains": sorted(mains)}
+
+
+def _char_label(framedata: dict | None, cid) -> str:
+    fd = (framedata or {}).get(str(cid)) if cid is not None else None
+    if fd:
+        return fd["name"] if LANG == "ja" else fd["en"]
+    return f"#{cid}" if cid is not None else "?"
+
+
+def _mode_of(vals):
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return None
+    counts: dict = {}
+    for v in vals:
+        counts[v] = counts.get(v, 0) + 1
+    return max(counts.items(), key=lambda kv: (kv[1], -vals[::-1].index(kv[0])))[0]
+
+
+def _median(vals):
+    vals = sorted(v for v in vals if v is not None)
+    if not vals:
+        return None
+    m = len(vals) // 2
+    return vals[m] if len(vals) % 2 else round((vals[m - 1] + vals[m]) / 2, 2)
+
+
+TRAINING_TYPES = ("punish", "interrupt", "turn", "block", "read", "react", "impact", "defense")
+
+
+def build_training_list(history: MatchHistory, cfg: dict, framedata: dict | None, limit: int = 200) -> dict:
+    """トレモ練習リスト。同じ相手キャラの同じ技（割り込みは同じ連携）の場面をまとめ、取れなかった回数の多い順に並べる。
+    トレモ用の拡張MODが読めるように、技は action_id とゲーム内部の技名でも持つ。"""
+    picked, stats = my_sides(history, cfg)
+    groups: dict = {}
+    for e, s, guessed in picked:
+        for t in s.get("train") or []:
+            typ = t.get("type")
+            if typ not in TRAINING_TYPES or t.get("opp_action") is None:
+                continue
+            key = (typ, s.get("char_id"), s.get("opp_char_id"), t.get("opp_action"),
+                   t.get("next_action") if typ == "interrupt" else (t.get("cause") if typ == "defense" else None))
+            g = groups.setdefault(key, {"rows": [], "ok": 0})
+            g["rows"].append((e, t))
+            g["ok"] += 1 if t.get("ok") else 0
+    items = []
+    for (typ, mine, opp, aid, extra), g in groups.items():
+        rows = g["rows"]
+        missed = len(rows) - g["ok"]
+        if missed <= 0:
+            continue
+        if typ == "defense" and len(rows) < 2:  # 1回だけの被弾は練習リストに入れない（たまたまの可能性が高い）
+            continue
+        ts = [t for _, t in rows]
+        bad = [t for t in ts if not t.get("ok")]
+        last = max((e.get("saved_at") or "") for e, _ in rows)
+        item = {
+            "id": f"{typ}-{mine}-{opp}-{aid}" + (f"-{extra}" if extra is not None else ""),
+            "type": typ,
+            "my_char_id": mine, "my_char": _char_label(framedata, mine),
+            "opp_char_id": opp, "opp_char": _char_label(framedata, opp),
+            "opp_action_id": aid, "opp_action_internal": _mode_of([t.get("opp_internal") for t in ts]),
+            "opp_move": _mode_of([t.get("opp_move") for t in ts]),
+            "situation": {"advantage": _mode_of([t.get("adv") for t in ts]), "distance": _median([t.get("dist") for t in ts])},
+            "answer": {"move": _mode_of([t.get("answer") for t in bad]) if typ != "defense" else None},
+            "stats": {"chances": len(rows), "success": g["ok"], "missed": missed, "last_seen": last},
+            "examples": [{"report": e.get("report"), "capture": e.get("capture"), "round": t.get("r"), "stage_timer": t.get("st")}
+                         for e, t in sorted(rows, key=lambda et: et[0].get("saved_at") or "", reverse=True)[:5]],
+        }
+        if typ == "interrupt":
+            item["next_action_id"] = extra
+            item["next_action_internal"] = _mode_of([t.get("next_internal") for t in ts])
+            item["next_move"] = _mode_of([t.get("next_move") for t in ts])
+            item["situation"]["gap_frames"] = _mode_of([t.get("gap") for t in ts])
+        if typ == "punish":
+            item["answer"]["fastest"] = _mode_of([t.get("fastest") for t in bad])
+        if typ == "block":
+            item["answer"]["note"] = "guard"
+            item["answer"]["opp_beats_with"] = item["answer"].pop("move")
+        if typ == "defense":
+            item["situation"]["cause"] = extra
+            item["situation"]["damage_total"] = sum(t.get("damage") or 0 for t in ts)
+        if typ in ("react", "impact"):
+            item["situation"]["reaction_window"] = _mode_of([t.get("window") for t in ts])
+            item["situation"]["after_cancel"] = any(t.get("cancel") for t in ts)
+            if typ == "impact":
+                item["answer"] = {"move": "DRIVE_IMPACT"}
+        if typ == "read":
+            stops = [t for t in ts if t.get("role") == "stopped"]
+            conts = [t for t in ts if t.get("role") == "continued"]
+            fol: dict = {}
+            for t in conts:
+                f = fol.setdefault(t.get("next_action"), {"action_id": t.get("next_action"), "internal": t.get("next_internal"),
+                                                          "move": t.get("next_move"), "count": 0, "gap_frames": [], "block_advantage": []})
+                f["count"] += 1
+                f["gap_frames"].append(t.get("gap"))
+                f["block_advantage"].append(t.get("cont_adv"))
+            item["kind"] = _mode_of([t.get("kind") for t in ts])
+            item["followups"] = [{**f, "gap_frames": _mode_of(f["gap_frames"]), "block_advantage": _mode_of(f["block_advantage"])}
+                                 for f in sorted(fol.values(), key=lambda f: -f["count"])]
+            item["followup_moves"] = list(dict.fromkeys(n for t in ts for n in (t.get("followups") or []) if n))
+            item["opp_choices"] = {"stopped": len(stops), "continued": len(conts)}
+            item["situation"]["advantage"] = _mode_of([t.get("adv") for t in ts])
+            item["answer"] = {"if_stopped": _mode_of([t.get("answer") for t in stops]), "if_continued": "guard",
+                              "punish": _mode_of([t.get("answer") for t in conts])}
+        items.append(item)
+    # 取るべき行動が決まっている練習（確反・割り込み・打ち返し・暴れない）を先に、同じ被弾の繰り返しは後に
+    items.sort(key=lambda it: it["stats"]["last_seen"], reverse=True)
+    items.sort(key=lambda it: (it["type"] == "defense", -it["stats"]["missed"], -(it["stats"]["missed"] / it["stats"]["chances"])))
+    return {"format": "kcb_training_list", "version": TRAINING_FORMAT_VERSION, "app": f"{APP_NAME} {__version__}",
+            "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"), "language": LANG,
+            "my_characters": stats["mains"], "matches": len(picked),
+            "types": {"punish": "missed punish after blocking opp_action (situation.advantage = your frame advantage)",
+                      "interrupt": "gap between opp_action and next_action you could interrupt (situation.gap_frames)",
+                      "turn": "you were plus after opp_action but didn't take your turn",
+                      "block": "you were minus after opp_action and mashed (answer: block)",
+                      "react": "opp_action is slow enough to stop on reaction with answer.move (situation.reaction_window = frames after it starts you can still press)",
+                      "impact": "Drive Impact pressed on reaction to opp_action (a special, cancel or follow-up) is guaranteed (situation.reaction_window)",
+                      "read": "after opp_action the opponent can stop (you are plus: answer.if_stopped) or continue into followups "
+                              "(a cancel or the next target-combo hit that beats your button: block, then answer.punish)",
+                      "defense": "you got hit by opp_action in the same way repeatedly (situation.cause)"},
+            "items": items[:limit]}
+
+
+def write_training_list(history: MatchHistory, cfg: dict, framedata: dict | None, dirs: list) -> None:
+    data = build_training_list(history, cfg, framedata)
+    for d in dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        path = os.path.join(d, TRAINING_FILE)
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            os.replace(path + ".tmp", path)
+        except OSError:
+            pass
+
+
+# ---- 傾向・推移のページ（/trends） ----
+
+TRENDS_CSS = """
+.tf{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:13px;margin:10px 0}
+.tf select{background:#262b35;color:#ddd;border:1px solid #445;border-radius:4px;padding:3px 8px}
+.chart{background:#1b1e25;border-radius:8px;padding:10px 12px;margin:8px 0}
+.chart h3{margin:0 0 2px} .chart .meta{margin-bottom:4px}
+.chart svg{width:100%;height:190px;display:block;overflow:visible}
+.chart svg text{fill:#9c9c9c;font-size:11px}
+.chart svg .grid{stroke:#303030;stroke-width:1}
+.chart svg .base{stroke:#474747;stroke-width:1}
+.chart svg .dot{fill:#338ced;fill-opacity:.45;stroke:#15171c;stroke-width:2}
+.chart svg .dot:hover{fill-opacity:1}
+.chart svg .avg{fill:none;stroke:#338ced;stroke-width:2;stroke-linejoin:round}
+.chart svg .hit{fill:transparent;cursor:default}
+.bars{display:grid;grid-template-columns:max-content 1fr max-content;gap:4px 10px;align-items:center;font-size:13px}
+.bars .bar{height:12px;background:#338ced;border-radius:0 4px 4px 0;min-width:2px}
+.bars .v{color:#c9ccd3;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+#train td:nth-child(4),#train td:nth-child(7){white-space:nowrap}
+.twocol{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px}
+"""
+
+TRENDS_JS = """
+<script>
+(function(){
+  const D = JSON.parse(document.getElementById('trdata').textContent), M = D.msg;
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const cn = id => D.chars[id] || ('#' + id);
+  const selMy = document.getElementById('fmy'), selOpp = document.getElementById('fopp'), selN = document.getElementById('fn');
+  const KEY = 'kcb_trends_filter';
+  const myIds = [...new Set(D.matches.map(m => m.my))], oppIds = [...new Set(D.matches.map(m => m.opp))];
+  selMy.innerHTML = '<option value="">' + esc(M.all) + '</option>' + myIds.map(i => '<option value=' + i + '>' + esc(cn(i)) + '</option>').join('');
+  selOpp.innerHTML = '<option value="">' + esc(M.all) + '</option>' + oppIds.sort((a, b) => cn(a).localeCompare(cn(b))).map(i => '<option value=' + i + '>' + esc(cn(i)) + '</option>').join('');
+  try { const f = JSON.parse(localStorage.getItem(KEY) || '{}'); if (f.my) selMy.value = f.my; if (f.opp) selOpp.value = f.opp; if (f.n) selN.value = f.n; } catch (e) {}
+  [selMy, selOpp, selN].forEach(s => s.addEventListener('change', () => {
+    localStorage.setItem(KEY, JSON.stringify({my: selMy.value, opp: selOpp.value, n: selN.value})); draw(); }));
+  const pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '-';
+  function chart(el, pts, opt){
+    // pts: [{x(試合番号), y(値 or null), tip}]。5試合の移動平均を線で、各試合を点で
+    const W = el.clientWidth || 600, H = 190, L = 40, R = 10, T = 10, B = 26;
+    const n = pts.length, xs = i => L + (n <= 1 ? (W - L - R) / 2 : i / (n - 1) * (W - L - R));
+    const ymax = opt.max != null ? opt.max : Math.max(1, ...pts.map(p => p.y || 0));
+    const step = opt.step || Math.max(1, Math.ceil(ymax / 4));
+    const top = opt.max != null ? opt.max : Math.ceil(ymax / step) * step;
+    const ys = v => T + (1 - v / top) * (H - T - B);
+    let s = '';
+    for (let v = 0; v <= top + 1e-9; v += step) s += '<line class=' + (v === 0 ? 'base' : 'grid') + ' x1=' + L + ' x2=' + (W - R) + ' y1=' + ys(v) + ' y2=' + ys(v) + '></line>'
+      + '<text x=' + (L - 6) + ' y=' + (ys(v) + 4) + ' text-anchor=end>' + v + (opt.unit || '') + '</text>';
+    if (n) {
+      s += '<text x=' + xs(0) + ' y=' + (H - 6) + ' text-anchor=start>' + esc(pts[0].d) + '</text>';
+      if (n > 1) s += '<text x=' + xs(n - 1) + ' y=' + (H - 6) + ' text-anchor=end>' + esc(pts[n - 1].d) + '</text>';
+    }
+    const avg = [];
+    pts.forEach((p, i) => { const w = pts.slice(Math.max(0, i - 4), i + 1); const v = opt.avg(w); if (v != null) avg.push(xs(i).toFixed(1) + ',' + ys(v).toFixed(1)); });
+    if (avg.length > 1) s += '<polyline class=avg points="' + avg.join(' ') + '"></polyline>';
+    pts.forEach((p, i) => { if (p.y == null) return;
+      s += '<circle class=dot r=4 cx=' + xs(i).toFixed(1) + ' cy=' + ys(p.y).toFixed(1) + '><title>' + esc(p.tip) + '</title></circle>'; });
+    el.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio=none>' + s + '</svg>';
+  }
+  function draw(){
+    let ms = D.matches.filter(m => (!selMy.value || m.my == selMy.value) && (!selOpp.value || m.opp == selOpp.value));
+    if (+selN.value) ms = ms.slice(-selN.value);
+    const n = ms.length, sum = k => ms.reduce((s, m) => s + (m[k] || 0), 0);
+    document.getElementById('cards').innerHTML = [
+      [n, M.matches], [pct(sum('pp'), sum('pp') + sum('pm')), M.prate], [n ? (sum('dc') / n).toFixed(1) : '-', M.hitsper],
+      [n ? Math.round(sum('dt') / n) : '-', M.dmgper], [pct(sum('gt'), sum('gc')), M.irate], [sum('mash'), M.mash]
+    ].map(([v, l]) => '<div class=card><b>' + v + '</b>' + esc(l) + '</div>').join('');
+    document.getElementById('nodata').style.display = n ? 'none' : 'block';
+    chart(document.getElementById('c1'), ms.map((m, i) => {
+      const ch = m.pm + m.pp;
+      return {y: ch ? Math.round(m.pm / ch * 100) : null, d: m.d.slice(5, 16),
+              tip: m.d + ' ' + cn(m.my) + ' vs ' + cn(m.opp) + '\\n' + M.missedtip.replace('{m}', m.pm).replace('{c}', ch)};
+    }), {max: 100, step: 25, unit: '%', avg: w => { const a = w.filter(p => p.y != null); return a.length ? a.reduce((s, p) => s + p.y, 0) / a.length : null; }});
+    chart(document.getElementById('c2'), ms.map(m => ({y: m.dc, d: m.d.slice(5, 16),
+      tip: m.d + ' ' + cn(m.my) + ' vs ' + cn(m.opp) + '\\n' + M.hitstip.replace('{n}', m.dc).replace('{d}', m.dt)})),
+      {avg: w => w.length ? w.reduce((s, p) => s + p.y, 0) / w.length : null});
+    // 被弾の原因
+    const causes = {};
+    ms.forEach(m => m.hits.forEach(h => { const c = causes[h[0]] = causes[h[0]] || {n: 0, d: 0}; c.n++; c.d += h[2] || 0; }));
+    const total = Object.values(causes).reduce((s, c) => s + c.n, 0);
+    const rows = Object.entries(causes).sort((a, b) => b[1].n - a[1].n);
+    const mx = Math.max(1, ...rows.map(r => r[1].n));
+    document.getElementById('causes').innerHTML = rows.length ? rows.map(([k, c]) =>
+      '<span>' + esc(D.causes[k] || k) + '</span><div class=bar style="width:' + (c.n / mx * 100) + '%" title="' + esc(M.causetip.replace('{n}', c.n).replace('{d}', Math.round(c.d / c.n))) + '"></div>'
+      + '<span class=v>' + c.n + ' (' + pct(c.n, total) + ') · ' + esc(M.avgdmg) + ' ' + Math.round(c.d / c.n) + '</span>').join('') : '<span class=meta>' + esc(M.none) + '</span>';
+    // よく食らう相手の技
+    const moves = {};
+    ms.forEach(m => m.hits.forEach(h => { const k = m.opp + '|' + (h[1] || '?');
+      const v = moves[k] = moves[k] || {opp: m.opp, mv: h[1] || '?', n: 0, d: 0, c: {}}; v.n++; v.d += h[2] || 0; v.c[h[0]] = (v.c[h[0]] || 0) + 1; }));
+    const mv = Object.values(moves).sort((a, b) => b.n - a.n || b.d - a.d).slice(0, 15);
+    document.getElementById('moves').innerHTML = '<tr><th>' + esc(M.oppchar) + '</th><th>' + esc(M.move) + '</th><th>' + esc(M.times) + '</th><th>' + esc(M.damage) + '</th><th>' + esc(M.maincause) + '</th></tr>'
+      + mv.map(v => { const top = Object.entries(v.c).sort((a, b) => b[1] - a[1])[0];
+        return '<tr><td>' + esc(cn(v.opp)) + '</td><td>' + esc(v.mv) + '</td><td class=num>' + v.n + '</td><td class=num>' + v.d + '</td><td>' + esc(D.causes[top[0]] || top[0]) + '</td></tr>'; }).join('');
+    // 読み合い（相手キャラ・相手の技ごと）
+    const rd = {};
+    ms.forEach(m => (m.rd || []).forEach(x => { const k = m.opp + '|' + x[0];
+      const v = rd[k] = rd[k] || {opp: m.opp, mv: x[0], stop: 0, cont: 0, won: 0, lost: 0, into: {}};
+      if (x[1] === 'stopped') v.stop++; else { v.cont++; if (x[3]) v.into[x[3]] = (v.into[x[3]] || 0) + 1; }
+      if (x[2] === 'won') v.won++; if (x[2] === 'lost') v.lost++; }));
+    const rv = Object.values(rd).sort((a, b) => b.lost - a.lost || (b.stop + b.cont) - (a.stop + a.cont)).slice(0, 15);
+    document.getElementById('reads').innerHTML = '<tr><th>' + esc(M.oppchar) + '</th><th>' + esc(M.move) + '</th><th>' + esc(M.rstop) + '</th><th>' + esc(M.rcont) + '</th><th>' + esc(M.rwon) + '</th><th>' + esc(M.rlost) + '</th></tr>'
+      + (rv.length ? rv.map(v => '<tr><td>' + esc(cn(v.opp)) + '</td><td>' + esc(v.mv) + '</td><td class=num>' + v.stop + '</td><td>' + v.cont
+        + (v.cont ? ' <span class=meta>(' + esc(Object.entries(v.into).map(([k, n]) => k + ' ' + n).join(', ')) + ')</span>' : '') + '</td><td class=num>' + v.won + '</td><td class=num>' + v.lost + '</td></tr>').join('')
+        : '<tr><td colspan=6 class=meta>' + esc(M.none) + '</td></tr>');
+    // 相手キャラ別
+    const opp = {};
+    ms.forEach(m => { const o = opp[m.opp] = opp[m.opp] || {n: 0, pm: 0, pp: 0, dc: 0, dt: 0}; o.n++; o.pm += m.pm; o.pp += m.pp; o.dc += m.dc; o.dt += m.dt; });
+    document.getElementById('opps').innerHTML = '<tr><th>' + esc(M.oppchar) + '</th><th>' + esc(M.matches) + '</th><th>' + esc(M.prate) + '</th><th>' + esc(M.hitsper) + '</th><th>' + esc(M.dmgper) + '</th></tr>'
+      + Object.entries(opp).sort((a, b) => b[1].n - a[1].n).map(([k, o]) => '<tr><td>' + esc(cn(k)) + '</td><td class=num>' + o.n + '</td><td class=num>' + pct(o.pp, o.pp + o.pm)
+        + '</td><td class=num>' + (o.dc / o.n).toFixed(1) + '</td><td class=num>' + Math.round(o.dt / o.n) + '</td></tr>').join('');
+    // トレモ練習リスト（期間の絞り込みは効かない）
+    const tl = D.training.filter(t => (!selMy.value || t.my_char_id == selMy.value) && (!selOpp.value || t.opp_char_id == selOpp.value)).slice(0, 40);
+    document.getElementById('train').innerHTML = '<tr><th>' + esc(M.type) + '</th><th>' + esc(M.oppchar) + '</th><th>' + esc(M.move) + '</th><th>' + esc(M.situation) + '</th><th>' + esc(M.answer) + '</th><th>' + esc(M.missedcol) + '</th><th></th></tr>'
+      + (tl.length ? tl.map(t => {
+        const ex = t.examples[0];
+        const link = ex && ex.report ? '<a style="color:#9cf" href="/reports/' + encodeURIComponent(ex.report) + '">' + esc(M.latest) + '</a>' : '';
+        return '<tr><td>' + esc(D.types[t.type] || t.type) + '</td><td>' + esc(t.opp_char) + '</td><td>' + esc(t.mv) + '</td><td>' + esc(t.sit) + '</td><td>' + esc(t.ans) + '</td>'
+          + '<td class=num>' + t.stats.missed + ' / ' + t.stats.chances + '</td><td>' + link + '</td></tr>'; }).join('')
+        : '<tr><td colspan=7 class=meta>' + esc(M.none) + '</td></tr>');
+  }
+  draw();
+  let rt = 0; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(draw, 150); });
+})();
+</script>
+"""
+
+TRENDS_MSG = {
+    "all": ("すべて", "All"), "matches": ("試合", "Matches"), "prate": ("確反成功率", "Punish rate"),
+    "hitsper": ("被弾/試合", "Hits / match"), "dmgper": ("被ダメ/試合", "Damage / match"), "irate": ("割り込み成功率", "Interrupt rate"),
+    "mash": ("不利で暴れた", "Mashed while minus"), "missedtip": ("確反見逃し {m} / 機会 {c}", "Missed {m} of {c} punishes"),
+    "hitstip": ("被弾 {n} 回・{d} ダメージ", "Hit {n} times, {d} damage"), "causetip": ("{n} 回・平均 {d} ダメージ", "{n} times, avg {d} damage"),
+    "avgdmg": ("平均", "avg"), "none": ("データがありません", "No data"), "oppchar": ("相手キャラ", "Opponent"), "move": ("相手の技", "Opponent's move"),
+    "times": ("回数", "Times"), "damage": ("ダメージ計", "Total damage"), "maincause": ("主な原因", "Main cause"),
+    "type": ("種類", "Type"), "situation": ("状況", "Situation"), "answer": ("取るべき行動", "What to do"),
+    "missedcol": ("取れなかった / 機会", "Missed / chances"), "latest": ("最新の場面", "Latest"),
+    "rstop": ("止めた", "Stopped"), "rcont": ("続けた", "Continued"), "rwon": ("読み勝ち", "Won"), "rlost": ("読み負け", "Lost"),
+}
+TRAINING_TYPE_JA = {"punish": "確定反撃", "interrupt": "割り込み", "turn": "打ち返し", "block": "暴れない", "read": "読み合い",
+                    "react": "見てから止める", "impact": "見てからインパクト", "defense": "被弾"}
+TRAINING_TYPE_EN = {"punish": "Punish", "interrupt": "Interrupt", "turn": "Take your turn", "block": "Don't mash", "read": "Read",
+                    "react": "Stop on reaction", "impact": "Impact on reaction", "defense": "Getting hit"}
+
+
+def _training_view(it: dict) -> dict:
+    """練習リストの1件を、表示用の文（技・状況・取るべき行動）に。"""
+    ja = LANG == "ja"
+    s, a = it["situation"], it["answer"]
+    mv = it.get("opp_move") or f"#{it['opp_action_id']}"
+    sit = []
+    if it["type"] == "interrupt":
+        mv += " → " + (it.get("next_move") or f"#{it.get('next_action_id')}")
+        if s.get("gap_frames") is not None:
+            sit.append(f"隙間 {s['gap_frames']}F" if ja else f"{s['gap_frames']}F gap")
+    if s.get("advantage") is not None:
+        sit.append((f"自分 {s['advantage']:+d}F" if ja else f"you {s['advantage']:+d}F"))
+    if s.get("distance") is not None:
+        sit.append((f"距離 {s['distance']:.2f}" if ja else f"distance {s['distance']:.2f}"))
+    if it["type"] == "defense":
+        sit.append(damage_cause_label(s.get("cause") or ""))
+    if it["type"] == "read":
+        fm = it.get("followup_moves") or []
+        if fm:
+            mv += " → " + " / ".join(fm)
+        ch = it.get("opp_choices") or {}
+        sit.insert(0, (f"止め {ch.get('stopped', 0)}・続け {ch.get('continued', 0)}" if ja
+                       else f"stopped {ch.get('stopped', 0)}, continued {ch.get('continued', 0)}"))
+    if s.get("reaction_window") is not None:
+        sit.insert(0, f"余裕 {s['reaction_window']}F" if ja else f"{s['reaction_window']}F window")
+    if it["type"] == "impact":
+        ans = "ドライブインパクト" if ja else "Drive Impact"
+    elif it["type"] == "read":
+        stop = a.get("if_stopped") or ("打ち返し" if ja else "press")
+        ans = (f"止めたら {stop}／続けたらガード" if ja else f"If they stop: {stop} / if they continue: block") + \
+            ((f"→ 確反 {a['punish']}" if ja else f" → punish {a['punish']}") if a.get("punish") else "")
+    elif it["type"] == "block":
+        ans = "ガード" if ja else "Block"
+        if a.get("opp_beats_with"):
+            ans += (f"（相手の {a['opp_beats_with']} が先に当たる）" if ja else f" (their {a['opp_beats_with']} wins)")
+    elif it["type"] == "defense":
+        ans = "-"
+    else:
+        ans = a.get("move") or "-"
+    return {**it, "mv": mv, "sit": " · ".join(sit), "ans": ans}
+
+
+def render_trends(history: MatchHistory, cfg: dict, framedata: dict | None) -> str:
+    picked, stats = my_sides(history, cfg)
+    matches = []
+    for e, s, guessed in picked:
+        matches.append({"d": e.get("saved_at") or "", "my": s.get("char_id"), "opp": s.get("opp_char_id"), "g": guessed,
+                        "pm": s["punish"]["missed"], "pp": s["punish"]["punished"],
+                        "gc": s["gap"]["chances"], "gt": s["gap"]["taken"], "mash": s.get("mash", 0),
+                        "dc": s["damage"]["count"], "dt": s["damage"]["total"],
+                        "hits": [[h.get("cause"), h.get("opp_move"), h.get("damage") or 0] for h in s.get("hits") or []],
+                        "rd": s.get("reads") or []})
+    chars = {str(c): _char_label(framedata, c) for m in matches for c in (m["my"], m["opp"])}
+    training = [_training_view(it) for it in build_training_list(history, cfg, framedata)["items"]]
+    data = {"matches": matches, "chars": chars, "training": training,
+            "causes": {k: damage_cause_label(k) for k in DAMAGE_CAUSE_JA},
+            "types": TRAINING_TYPE_JA if LANG == "ja" else TRAINING_TYPE_EN,
+            "msg": {k: L(ja, en) for k, (ja, en) in TRENDS_MSG.items()}}
+    js = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    src_ja = {"online": "オンライン対戦", "replay": "リプレイ", "offline": "CPU戦・トレモ"}
+    src_en = {"online": "online matches", "replay": "replays", "offline": "CPU / Training"}
+    used = sorted(trend_sources(cfg))
+    note = L("集計: " + "・".join(src_ja.get(x, x) for x in used) + "（punish_config.json の trend_sources で変更）。",
+             "Counting " + ", ".join(src_en.get(x, x) for x in used) + " (change with trend_sources in punish_config.json). ")
+    note += L(f"自分の側: 名前で判定 {stats['named']} 試合・使用キャラから推定 {stats['guessed']} 試合"
+             + (f"・判定できず除外 {stats['skipped']} 試合（ミラー戦など）" if stats["skipped"] else "") + "。",
+             f"Your side: by name in {stats['named']} matches, guessed from your characters in {stats['guessed']}"
+             + (f", {stats['skipped']} skipped (mirror matches etc.)" if stats["skipped"] else "") + ".")
+    if stats["mains"]:
+        note += L(" 自分のキャラ: ", " Your characters: ") + "、".join(_char_label(framedata, c) for c in stats["mains"]) + \
+            L("（punish_config.json の my_characters で指定できます）", " (set my_characters in punish_config.json to override)")
+    opts_n = "".join(f"<option value={v}{' selected' if v == 30 else ''}>{L(f'直近 {v} 試合', f'Last {v}') if v else L('すべての試合', 'All matches')}</option>"
+                     for v in (10, 30, 100, 0))
+    return (f"<!doctype html><html lang={LANG}><meta charset=utf-8><title>{APP_NAME} {L('傾向・推移', 'trends')}</title>"
+            f"<style>{CSS}{TRENDS_CSS}</style><body>"
+            f"<a class=back href='/'>{L('← レポート一覧に戻る', '← Back to report list')}</a>"
+            f"<h1>{APP_NAME} — {L('負け方の傾向・推移', 'Trends')}</h1><div class=meta>{html.escape(note)}</div>"
+            f"<div class=tf>{L('自分のキャラ', 'Your character')} <select id=fmy></select> {L('相手キャラ', 'Opponent')} <select id=fopp></select>"
+            f" {L('期間', 'Range')} <select id=fn>{opts_n}</select></div>"
+            f"<div id=nodata class=warn style='display:none'>{L('条件に合う試合がありません。', 'No matches for this filter.')}</div>"
+            f"<div class=cards id=cards></div>"
+            f"<div class=twocol><div class=chart><h3>{L('確反の見逃し率', 'Missed punish rate')}</h3>"
+            f"<div class=meta>{L('点 = 1試合（確反の機会があった試合だけ）・線 = 直近5試合の平均。下がるほど良い', 'Dot = one match (with punish chances), line = 5-match average. Lower is better')}</div><div id=c1></div></div>"
+            f"<div class=chart><h3>{L('被弾数（コンボの始まり）', 'Times hit (combo starts)')}</h3>"
+            f"<div class=meta>{L('点 = 1試合・線 = 直近5試合の平均。下がるほど良い', 'Dot = one match, line = 5-match average. Lower is better')}</div><div id=c2></div></div></div>"
+            f"<h2>{L('負け方の傾向（被弾の原因）', 'How you get hit (causes)')}</h2><div class=chart><div class=bars id=causes></div></div>"
+            f"<div class=twocol><div><h3>{L('よく食らう相手の技', 'Moves that hit you most')}</h3><table id=moves></table></div>"
+            f"<div><h3>{L('相手キャラ別', 'By opponent')}</h3><table id=opps></table></div></div>"
+            f"<h3>{L('読み合い（相手の技ごと）', 'Reads (by opponent move)')}</h3>"
+            f"<p class=meta>{L('ガードさせて相手が不利になる技から、相手が止めたか・キャンセルやターゲットコンボで続けたか。読み負けの多い順', 'After moves that leave them minus, whether the opponent stopped or continued with a cancel or target combo. Most lost first')}</p>"
+            f"<table id=reads></table>"
+            f"<h2>{L('トレモ練習リスト', 'Training list')}</h2>"
+            f"<p class=meta>{L('取れなかった回数の多い順（期間の絞り込みは効きません）。同じ内容を JSON でも保存しています: ', 'Most-missed first (the range filter does not apply). Also saved as JSON: ')}"
+            f"<a style='color:#9cf' href='/{TRAINING_FILE}'>{TRAINING_FILE}</a>"
+            f"{L('（SF6 の reframework/data にも書き出します。トレモ用MODから読めます）', ' (also written to SF6 reframework/data for a Training Mode mod)')}</p>"
+            f"<table id=train></table>"
+            f"<script type=application/json id=trdata>{js}</script>{TRENDS_JS}{_newreport_js(True)}</body></html>")
 
 
 JUMP_FILE = "sf6punish_jump.json"
@@ -4239,6 +6599,7 @@ def handle_exclude(body: dict, cfg: dict) -> tuple[object, str, bool]:
 def make_handler(report_dir: str, data_dir: str, cfg: dict, reanalyze=None):
     """reanalyze(記録ファイルのパス) を渡すと、除外設定を変えたときにレポートを作り直す。"""
     excluded_path = cfg.get("excluded_moves_file") or DEFAULT_EXCLUDED
+    history_path = cfg.get("history_file") or DEFAULT_HISTORY
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):  # コンソールを汚さない
@@ -4349,6 +6710,15 @@ def make_handler(report_dir: str, data_dir: str, cfg: dict, reanalyze=None):
                 return self._json(200, read_jump_status(data_dir, want))
             if path in ("/", "/index.html"):
                 return self._send(200, render_index(report_dir))
+            if path == "/trends":
+                return self._send(200, render_trends(MatchHistory(history_path), cfg, framedata_for(cfg)))
+            if path == "/" + TRAINING_FILE:
+                try:
+                    with open(os.path.join(report_dir, TRAINING_FILE), encoding="utf-8") as f:
+                        return self._send(200, f.read(), "application/json; charset=utf-8")
+                except OSError:
+                    return self._send(200, json.dumps(build_training_list(MatchHistory(history_path), cfg, framedata_for(cfg)),
+                                                      ensure_ascii=False, indent=1), "application/json; charset=utf-8")
             if path.startswith("/reports/"):
                 name = os.path.basename(path[len("/reports/"):])
                 full = os.path.join(report_dir, name)
@@ -4383,10 +6753,11 @@ def cmd_watch(args, cfg):
     db = LearnedDB(cfg.get("learned_moves_file") or DEFAULT_LEARNED)
     moves_dir = args.moves_dir or cfg.get("moves_dir")
     lock = threading.Lock()  # 監視ループとレポート画面からの解析し直しが同時に DB を触らないように
+    history = MatchHistory(cfg.get("history_file") or DEFAULT_HISTORY)
 
     def reanalyze(path):
         with lock:
-            write_report(path, cfg, args.out, moves_dir, db)
+            write_report(path, cfg, args.out, moves_dir, db, history, data_dir)
 
     try:
         start_server(args.out, data_dir, cfg, port, reanalyze)
@@ -4396,13 +6767,13 @@ def cmd_watch(args, cfg):
     base = f"http://127.0.0.1:{port}"
     recorder = start_video_recorder(data_dir, args.out, cfg)
     try:
-        _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recorder is not None)
+        _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recorder is not None, history)
     finally:
         if recorder:
             recorder.stop()
 
 
-def _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recording=False):
+def _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recording=False, history=None):
     print(L(f"監視中: {data_dir}\nレポート一覧: {base}/\nリプレイを最後まで再生すると自動で解析します（Ctrl+C で終了）",
             f"Watching: {data_dir}\nReports: {base}/\nPlay a replay to the end and it is analyzed automatically (Ctrl+C to quit)"))
     if not my_names_of(cfg):
@@ -4422,6 +6793,11 @@ def _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recording=False)
         db.save()
     if learned_now:
         print(L(f"過去の記録から技を {learned_now} 回分実測しました", f"Measured {learned_now} move samples from earlier captures"))
+    if history is not None:
+        with lock:
+            if backfill_history(history, existing, cfg, moves_dir, db):
+                db.save()
+            write_training_list(history, cfg, framedata_for(cfg), [args.out, data_dir])
     seen = set(existing)
     if args.all:
         seen = set()
@@ -4439,7 +6815,7 @@ def _watch_loop(args, cfg, data_dir, db, moves_dir, lock, base, recording=False)
                 if recording:  # 録画の仕上げを待ってからレポートを作る（🎬 を付け、場面を切り出すため）
                     wait_video_ready(video_dir_of(args.out), path)
                 with lock:
-                    out, result = write_report(path, cfg, args.out, moves_dir, db)
+                    out, result = write_report(path, cfg, args.out, moves_dir, db, history, data_dir)
                 print(f"[{time.strftime('%H:%M:%S')}] {os.path.basename(path)} → {summary_line(result)}")
                 note_new_report(os.path.basename(out))
                 if args.no_open:
@@ -4465,7 +6841,8 @@ def capture_files(data_dir: str) -> list:
 
 def cmd_analyze(args, cfg):
     db = LearnedDB(cfg.get("learned_moves_file") or DEFAULT_LEARNED)
-    out, result = write_report(args.file, cfg, args.out, args.moves_dir or cfg.get("moves_dir"), db)
+    history = MatchHistory(cfg.get("history_file") or DEFAULT_HISTORY)
+    out, result = write_report(args.file, cfg, args.out, args.moves_dir or cfg.get("moves_dir"), db, history)
     print(summary_line(result))
     print(L(f"レポート: {out}", f"Report: {out}"))
     if args.open:

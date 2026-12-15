@@ -1112,9 +1112,11 @@ class ExcludeTest(unittest.TestCase):
                 srv.shutdown()
 
 
-def link_string(gap, plus=2, press=False, hit=False):
+def link_string(gap, plus=2, press=False, hit=False, delay=None):
     """P2 の小P（ガードさせて plus F 有利）の後、P2 が一度動ける状態に戻ってから次の技を出し直す。
-    P1 のガード硬直が明けてから gap F 後に次の技が当たる。"""
+    P1 のガード硬直が明けてから gap F 後に次の技が当たる。delay = P2 が動けるようになってから次の技を出すまでのF数
+    （既定は plus = P1 が動けるようになった瞬間に出す）。"""
+    delay = plus if delay is None else delay
     s = Sim()
     atk, d = s.p[1], s.p[0]
     s.step(10)
@@ -1124,8 +1126,9 @@ def link_string(gap, plus=2, press=False, hit=False):
     atk["hitstop"] = 10
     s.step(25 - plus)
     atk.update(act_st=ACT["FOOTWORK"], action_id=1)   # P2 は P1 より plus F 早く動ける
-    s.step(plus)                                       # 次のフレームで P1 のガード硬直が明ける
+    s.step(delay)
     atk.update(action_id=634, action_frame=0, end_frame=30, act_st=ACT["ATCK"])  # 中足を出し直す
+    s.step(plus - delay)                               # 次のフレームで P1 のガード硬直が明ける
     if press:
         d.update(act_st=ACT["ATCK"], action_id=300, action_frame=0)
     s.step(gap)
@@ -1144,12 +1147,44 @@ class LinkGapTest(unittest.TestCase):
     """キャンセルではなく、技を出し直す連携（小P刻み→中足など）の隙間。"""
 
     def test_interruptible(self):
-        ev = run(link_string(5))[0]
+        ev = run(link_string(6, delay=1))[0]                # 1F 遅れたが、最速で出し直しても隙間 5F
         self.assertEqual(ev.outcome, "not_punishable")     # 小P自体は相手有利
         self.assertTrue(ev.gap_link)
-        self.assertEqual((ev.gap_frames, ev.gap_outcome), (5, "interruptible"))
+        self.assertEqual((ev.gap_frames, ev.gap_delay, ev.gap_outcome), (6, 1, "interruptible"))
         self.assertTrue(ev.best_option.startswith("4F"), ev.best_option)
         self.assertEqual(ev.next_action, 634)
+
+    def test_delayed_repress_is_a_read(self):
+        # 相手 +2F で、2F 遅らせて出したから隙間 5F になった（最速なら 3F で 4F の技は間に合わない）
+        ev = run(link_string(5, delay=2))[0]
+        self.assertEqual((ev.gap_frames, ev.gap_delay, ev.gap_outcome), (5, 2, "delayed"))
+        self.assertIn("2F 遅らせた", ev.note)
+        res, page = analyze_sim(link_string(5, delay=2))
+        sr = res["sides"][0]
+        self.assertIn("遅らせ（読み合い）", page)
+        self.assertEqual([it for it in sp.timeline_items(sr, res) if it["c"] == "gap"], [])   # タイムライン・練習リストには出さない
+        self.assertEqual([t for t in sp.side_summary(res["replay"], sr, 1)["train"] if t["type"] == "interrupt"], [])
+
+    def test_chain_shows_blocked_move(self):
+        # 動けるようにならないまま次の技へつないだ連携: 「相手の技」はガードした技（つないだ先の技ではない）
+        s = Sim()
+        atk, d = s.p[1], s.p[0]
+        s.step(10)
+        atk.update(action_id=635, action_frame=0, end_frame=40, act_st=ACT["ATCK"])
+        s.step(5)
+        d.update(blockstun=10, hitstop=8, act_st=ACT["DEF"], action_id=50)
+        atk["hitstop"] = 8
+        s.step(16)
+        atk.update(action_id=623, action_frame=0)          # P1 がまだ固まっている間につなぐ
+        s.step(4)
+        d.update(blockstun=10, hitstop=8, act_st=ACT["DEF"], action_id=50)
+        s.step(25)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+        d.update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(20)
+        ev = run(s)[0]
+        self.assertEqual(ev.outcome, "pressure")
+        self.assertEqual((ev.attacker_action, ev.next_action), (635, 623))
 
     def test_repress_during_blockstun_keeps_blocked_move(self):
         # P2 の技（必殺技）が P1 のガード硬直より先に終わり、P1 がまだ固まっている間に小Pを出した。
@@ -1304,7 +1339,7 @@ class TurnTest(unittest.TestCase):
         self.assertEqual((ev.outcome, ev.turn_outcome), ("missed", None))
 
     def test_minus_is_not_turn(self):
-        ev = run(link_string(5))[0]                    # 相手 +2F → 相手の番（割り込みで判定）
+        ev = run(link_string(6, delay=1))[0]           # 相手 +2F → 相手の番（割り込みで判定）
         self.assertIsNone(ev.turn_outcome)
         self.assertEqual(ev.gap_outcome, "interruptible")
 
@@ -2222,6 +2257,539 @@ class SetupTest(unittest.TestCase):
             for line in raw.decode("utf-8").splitlines():
                 if "%~dp0" in line:
                     self.assertNotIn("(", line.replace("%~dp0", "").replace("（", "").split("rem")[0])
+
+
+def hit_me(s, state="FOOTWORK", counter=False, combo_from=0):
+    """P2 の攻撃が P1 に当たる（P1 は state の状態から被弾）。"""
+    atk, me = s.p[1], s.p[0]
+    atk.update(action_id=610, action_frame=0, end_frame=40, act_st=ACT["ATCK"], combo_count=combo_from)
+    s.step(4)
+    atk.update(combo_count=combo_from + 1, combo_damage=900 * (combo_from + 1))
+    me.update(hitstun=20, hitstop=8, act_st=ACT["DAMAGE"], action_id=60, hp=me["hp"] - 900, counter_fw=1 if counter else 0)
+    s.step(2)
+    me["counter_fw"] = 0
+    s.step(26)
+
+
+def recover(s):
+    atk, me = s.p[1], s.p[0]
+    atk.update(act_st=ACT["FOOTWORK"], action_id=1, combo_count=0, combo_damage=0, atk_x=None)
+    me.update(act_st=ACT["FOOTWORK"], action_id=1, atk_x=None)
+    s.step(20)
+
+
+def analyze_sim(s, cfg=CFG):
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "sf6punish_20261201_120000_test.json")
+        s.save(path)
+        res = sp.analyze(path, cfg, framedata={})
+        page = sp.render_html(res)
+    return res, page
+
+
+class DamageTest(unittest.TestCase):
+    """被弾（コンボの始まり）の検出と原因の分類。"""
+
+    def test_neutral_hit_and_combo_hits(self):
+        s = Sim()
+        s.step(30)
+        hit_me(s)
+        hit_me(s, combo_from=1)   # コンボの2発目は数えない
+        recover(s)
+        res, page = analyze_sim(s)
+        [d] = res["sides"][0].damage_events
+        self.assertEqual(d.cause, "neutral")
+        self.assertEqual(d.damage, 1800)
+        self.assertEqual(d.attacker_action, 610)
+        self.assertIn("の被弾</h2>", page)
+        self.assertIn("差し合いで被弾", page)
+
+    def test_beaten_during_startup(self):
+        s = Sim()
+        s.step(30)
+        s.p[0].update(act_st=ACT["ATCK"], action_id=300, action_frame=0)
+        s.step(3)
+        hit_me(s, counter=True)
+        recover(s)
+        res, _ = analyze_sim(s)
+        [d] = res["sides"][0].damage_events
+        self.assertEqual(d.cause, "beaten")
+        self.assertTrue(d.counter)
+        self.assertEqual(d.my_phase, "startup")
+
+    def test_whiff_punished(self):
+        s = Sim()
+        s.step(30)
+        me = s.p[0]
+        me.update(act_st=ACT["ATCK"], action_id=300, action_frame=0)
+        s.step(5)
+        me["atk_x"] = me["posX"] + 1.0   # 攻撃判定が出たが、相手は当たりもガードもしていない
+        s.step(3)
+        me["atk_x"] = None
+        s.step(6)
+        hit_me(s, counter=True)
+        recover(s)
+        res, _ = analyze_sim(s)
+        [d] = res["sides"][0].damage_events
+        self.assertEqual(d.cause, "whiff_punished")
+        self.assertTrue(d.my_whiffed)
+
+    def test_jump_in(self):
+        s = Sim()
+        s.step(30)
+        s.p[1].update(posY=1.2, action_id=20, act_st=ACT["WALK"])   # ジャンプ中（空中にいる）
+        s.step(10)
+        s.p[1].update(action_id=620, action_frame=0, act_st=ACT["ATCK"], posY=0.8)  # 空中で技を出す
+        s.step(3)
+        atk, me = s.p[1], s.p[0]
+        atk.update(combo_count=1, combo_damage=900)
+        me.update(hitstun=20, hitstop=8, act_st=ACT["DAMAGE"], action_id=60, hp=9100)
+        s.step(20)
+        recover(s)
+        res, page = analyze_sim(s)
+        [d] = res["sides"][0].damage_events
+        self.assertTrue(d.jump_in)
+        self.assertEqual(d.cause, "jump_in")
+        self.assertIn("ジャンプ攻撃を食らった（対空できず）", page)
+
+    def test_rising_move_is_not_jump_in(self):
+        """昇龍拳のように地上で出して飛び上がる技は、ジャンプ攻撃ではない。"""
+        s = Sim()
+        s.step(30)
+        s.p[1].update(action_id=630, action_frame=0, act_st=ACT["SPECIAL"])
+        s.step(2)
+        s.p[1]["posY"] = 0.6
+        s.step(1)
+        atk, me = s.p[1], s.p[0]
+        atk.update(combo_count=1, combo_damage=900)
+        me.update(hitstun=20, hitstop=8, act_st=ACT["DAMAGE"], action_id=60, hp=9100)
+        s.step(20)
+        s.p[1]["posY"] = 0.0
+        recover(s)
+        res, _ = analyze_sim(s)
+        [d] = res["sides"][0].damage_events
+        self.assertFalse(d.jump_in)
+        self.assertEqual(d.cause, "neutral")
+
+    def test_gap_hit_is_linked_with_advice(self):
+        s = gap_string(5, hit=True)
+        res, page = analyze_sim(s)
+        sr = res["sides"][0]
+        [d] = sr.damage_events
+        self.assertIs(d.linked, next(e for e in sr.events if e.gap_hit))
+        self.assertEqual(d.cause, "gap_hit")
+        self.assertEqual(sp.damage_advice(d), "4F（4F） で割り込めた（隙間 5F）")
+        self.assertIn("で割り込めた（隙間 5F）", page)
+        self.assertEqual(sp.damage_detail(d), "")
+
+    def test_timeline_data(self):
+        s = gap_string(5, hit=True)
+        res, page = analyze_sim(s)
+        self.assertIn("のタイムライン</h2>", page)
+        self.assertIn("class=tl id=tl0", page)
+        raw = page.split("<script type=application/json class=tldata>", 1)[1].split("</script>", 1)[0]
+        data = json.loads(raw)
+        cats = sorted(it["c"] for it in data["items"])
+        self.assertEqual(cats, ["damage", "gap"])   # 同じ場面の被弾と割り込み
+        self.assertEqual(data["me"], 0)
+        self.assertEqual([r["r"] for r in data["rounds"]], [0])
+        self.assertTrue(all(it["t"] >= 0 for it in data["items"]))
+        self.assertIn("window.kcbTlStep", page)
+
+    def test_damage_clip_range_is_wider(self):
+        r = sp.clip_ranges([(10.0, 2.0, 2.0), 30.0], 1.5, 2.5)
+        self.assertAlmostEqual(r[0][0], 10 - 2.0 - 0.7)
+        self.assertAlmostEqual(r[0][1], 10 + 2.0 + 0.6)
+        self.assertAlmostEqual(r[1][0], 30 - 1.5 - 0.7)
+
+
+def missed_punish_capture(path, p1="me", p2="opp", chars=(1, 10), source=None, saved_at="2026-12-01 12:00:00"):
+    s = Sim()
+    s.step(10)
+    s.blocked_move(12)
+    s.save(path)
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    data["info"].update(p1_name=p1, p2_name=p2, p1_char_id=chars[0], p2_char_id=chars[1], saved_at=saved_at)
+    if source:
+        data["info"]["source"] = source
+    if p1 is None:
+        del data["info"]["p1_name"], data["info"]["p2_name"]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+
+
+class HistoryTest(unittest.TestCase):
+    """試合をまたいだ集計・トレモ練習リスト・傾向のページ。"""
+
+    def test_history_training_list_and_trends(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "reports")
+            data_dir = os.path.join(td, "data")
+            os.makedirs(data_dir)
+            h = sp.MatchHistory(os.path.join(td, "match_history.json"))
+            for i in range(2):
+                path = os.path.join(td, f"sf6punish_2026120{i + 1}_120000_test.json")
+                missed_punish_capture(path, saved_at=f"2026-12-0{i + 1} 12:00:00")
+                sp.write_report(path, dict(CFG, framedata=os.path.join(td, "none.json")), out, None, sp.LearnedDB(None), h, data_dir)
+            h2 = sp.MatchHistory(h.path)   # 保存したものを読み直せる
+            self.assertEqual(len(h2.matches), 2)
+            picked, st = sp.my_sides(h2, CFG)
+            self.assertEqual((st["named"], st["guessed"]), (2, 0))
+            with open(os.path.join(data_dir, sp.TRAINING_FILE), encoding="utf-8") as f:
+                tl = json.load(f)
+            self.assertEqual(tl["format"], "kcb_training_list")
+            [item] = [it for it in tl["items"] if it["type"] == "punish"]
+            self.assertEqual(item["opp_action_id"], 600)
+            self.assertEqual((item["stats"]["chances"], item["stats"]["missed"]), (2, 2))
+            self.assertEqual(item["answer"]["move"], res_best := item["answer"]["move"])
+            self.assertIn(res_best, ("4F（4F）", "6F（6F）"))
+            self.assertEqual(item["situation"]["advantage"], 12)
+            self.assertEqual(len(item["examples"]), 2)
+            self.assertTrue(os.path.isfile(os.path.join(out, sp.TRAINING_FILE)))
+            page = sp.render_trends(h2, CFG, {})
+            self.assertIn("<script type=application/json id=trdata>", page)
+            raw = page.split("id=trdata>", 1)[1].split("</script>", 1)[0]
+            self.assertEqual(len(json.loads(raw)["matches"]), 2)
+            self.assertEqual(h2.missing([os.path.join(td, "sf6punish_20261201_120000_test.json"), "x/sf6punish_new.json"]),
+                             ["x/sf6punish_new.json"])
+
+    def test_side_guessed_from_main_character(self):
+        h = sp.MatchHistory(None)
+
+        def entry(name, chars, names=(None, None), source="online"):
+            h.matches[name] = {"v": sp.HISTORY_VERSION, "capture": name, "saved_at": name, "source": source, "chars": list(chars),
+                               "names": list(names),
+                               "sides": [{"side": i, "char_id": c, "opp_char_id": chars[1 - i]} for i, c in enumerate(chars)]}
+        entry("a", (1, 10))
+        entry("b", (7, 1))
+        entry("c", (1, 5))
+        entry("d", (1, 1))                       # ミラー戦は決められない
+        entry("e", (3, 1), ("me", "x"))          # 名前で決まる（P1 = 自分）
+        entry("f", (1, 2), ("x", "y"))           # 他の人のリプレイは使わない
+        entry("g", (1, 9), source="offline")     # CPU戦・トレモは既定では使わない
+        picked, st = sp.my_sides(h, CFG)
+        self.assertEqual([(e["capture"], s["char_id"], g) for e, s, g in picked],
+                         [("a", 1, True), ("b", 1, True), ("c", 1, True), ("e", 3, False)])
+        self.assertEqual(st["skipped"], 1)
+        picked, _ = sp.my_sides(h, dict(CFG, my_characters=[7]))   # 指定すればそのキャラ
+        self.assertEqual([e["capture"] for e, _, _ in picked], ["b", "e"])
+        picked, _ = sp.my_sides(h, dict(CFG, trend_sources=["online", "replay", "offline"]))
+        self.assertIn("g", [e["capture"] for e, _, _ in picked])
+
+
+READ_NAMES = {640: "ATK_2LP", 641: "ATK_2LP_TC", 700: "SPA_JINRAI_L", 710: "SPA_JINRAI_1"}
+
+
+def read_exchange(s, first=640, cont=None, press=False, stop_plus=1, cont_minus=6, gap=2):
+    """P2 の技 first（しゃがみ弱P）を P1 がガード。cont=None なら P2 は止める（P1 が stop_plus F 有利）。
+    cont=action_id なら P1 のガード硬直中にその技へ続け（キャンセル・ターゲットコンボ）、硬直が明けて gap F 後に当てる。
+    press = P1 が硬直明けに技を出して、続けた技を食らう。ガードした場合、続けた技は P1 が cont_minus F 有利。"""
+    s.p2_names = READ_NAMES
+    atk, d = s.p[1], s.p[0]
+    s.step(10)
+    atk.update(action_id=first, action_frame=0, end_frame=40, act_st=ACT["ATCK"])
+    s.step(5)
+    d.update(blockstun=15, hitstop=10, act_st=ACT["DEF"], action_id=50)
+    atk["hitstop"] = 10
+    if cont is None:
+        s.step(25 + stop_plus)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(30)
+        return s
+    s.step(20)
+    atk.update(action_id=cont, action_frame=0, act_st=ACT["ATCK" if READ_NAMES.get(cont, "").startswith("ATK") else "SPECIAL"])
+    s.step(5)                                    # 次のフレームで P1 のガード硬直が明ける
+    if press:
+        d.update(act_st=ACT["ATCK"], action_id=300, action_frame=0)
+    s.step(gap)
+    if press:
+        d.update(hitstun=20, hitstop=8, act_st=ACT["DAMAGE"], action_id=60)
+        s.step(25)
+        d.update(act_st=ACT["FOOTWORK"], action_id=1)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+    else:
+        d.update(blockstun=12, hitstop=8, act_st=ACT["DEF"], action_id=50)
+        s.step(20 + cont_minus)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+    s.step(30)
+    return s
+
+
+class ReadTest(unittest.TestCase):
+    """読み合い: 相手不利の技から、止める（打ち返せば勝ち）か、キャンセル・ターゲットコンボで続ける（打ち返しは潰される）か。"""
+
+    def test_cancel_read(self):
+        s = Sim()
+        read_exchange(s)                          # 止めた（P1 +1F）
+        read_exchange(s, cont=700)                # 迅雷脚にキャンセル → ガード → 確反のチャンス
+        read_exchange(s, cont=700, press=True)    # 迅雷脚にキャンセル → 打ち返して潰された
+        res, page = analyze_sim(s)
+        sr = res["sides"][0]
+        reads = [e for e in sr.events if e.read_kind]
+        self.assertEqual([(e.read_kind, e.read_outcome, e.read_result) for e in reads],
+                         [("cancel", "waited", "even"), ("cancel", "blocked", "won"), ("cancel", "crushed", "lost")])
+        waited, blocked, crushed = reads
+        self.assertEqual((waited.read_stop_adv, waited.read_to_names), (1, ["Jinrai（弱）"]))
+        self.assertIn("この試合で 2 回", waited.read_note)
+        self.assertEqual((blocked.read_stop_adv, blocked.read_cont_adv, blocked.read_after), (1, 6, "missed"))
+        self.assertTrue(blocked.read_reward.startswith("6F"), blocked.read_reward)
+        self.assertIn("確反を見逃した", blocked.read_note)
+        self.assertEqual(crushed.read_cont_adv, 6)                   # 同じ試合でガードした迅雷脚の有利F
+        self.assertTrue(crushed.read_reward.startswith("4F"), crushed.read_reward)
+        self.assertIn("読み負け（打ち返しを狩られた）", page)
+        self.assertIn("読み合い（キャンセル・ターゲットコンボ・遅らせ）", page)
+        [g] = sp.read_summary(sr.events)
+        self.assertEqual((g["stop"], g["cont"], g["won"], g["lost"]), (1, {"Jinrai（弱）": 2}, 1, 1))
+        self.assertIn("続けるほうが多い（2/3）", sp.read_tendency(g))
+        items = [it for it in sp.timeline_items(sr, res) if it["c"] == "read"]
+        self.assertEqual([it["ok"] for it in items], [False, True, False])   # 様子見・読み勝ち・読み負け
+        gap_adv = [it["advice"] for it in sp.timeline_items(sr, res) if it["c"] == "gap"]
+        self.assertTrue(any("ガードして Jinrai（弱） に確反" in a for a in gap_adv), gap_adv)
+        summ = sp.side_summary(res["replay"], sr, 1)
+        self.assertEqual([t["role"] for t in summ["train"] if t["type"] == "read"], ["stopped", "continued", "continued"])
+        self.assertEqual([t for t in summ["train"] if t["type"] == "turn"], [])   # 止めた場面は「打ち返し」ではなく読み合いとして
+        self.assertEqual(summ["read"], {"won": 1, "lost": 1})
+
+    def test_target_combo_read(self):
+        s = Sim()
+        read_exchange(s, cont=641, press=True)
+        read_exchange(s)
+        res, _ = analyze_sim(s)
+        reads = [e for e in res["sides"][0].events if e.read_kind]
+        self.assertEqual([(e.read_kind, e.read_outcome) for e in reads], [("tc", "crushed"), ("tc", "waited")])
+        self.assertIn("ターゲットコンボ", reads[0].read_note)
+
+    def test_not_a_read(self):
+        s = Sim()
+        read_exchange(s, stop_plus=-2)            # 止めても相手有利の技: 続けてもただのフレームトラップ
+        read_exchange(s, cont=700)
+        evs = run(s)
+        self.assertEqual([e for e in evs if e.read_kind], [])
+        s = Sim()
+        read_exchange(s, first=710)               # 必殺技からの派生は扱わない
+        read_exchange(s, first=710, cont=700)
+        self.assertEqual([e for e in run(s) if e.read_kind], [])
+
+    def test_known_from_past_matches(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = sp.LearnedDB(os.path.join(td, "learned.json"))
+            p1 = os.path.join(td, "sf6punish_20261201_120000_a.json")
+            read_exchange(read_exchange(Sim()), cont=700, press=True).save(p1)
+            sp.analyze(p1, CFG, framedata={}, learned=db)
+            sp.analyze(p1, CFG, framedata={}, learned=db)          # 同じ記録は2回数えない
+            db.save()
+            db = sp.LearnedDB(os.path.join(td, "learned.json"))
+            self.assertEqual(db.read_conts(10), {640: {700: (1, "cancel")}})
+            p2 = os.path.join(td, "sf6punish_20261201_121000_b.json")
+            read_exchange(Sim()).save(p2)
+            res = sp.analyze(p2, CFG, framedata={}, learned=db)
+        [e] = [e for e in res["sides"][0].events if e.read_kind]
+        self.assertEqual(e.read_outcome, "waited")
+        self.assertIn("ほかの試合で 1 回", e.read_note)
+
+    def test_training_list_read_item(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "sf6punish_20261201_120000_test.json")
+            s = Sim()
+            read_exchange(s)
+            read_exchange(s, cont=700, press=True)
+            s.save(path)
+            res = sp.analyze(path, CFG, framedata={})
+            h = sp.MatchHistory(None)
+            h.add(res, path, "r.html")
+            data = sp.build_training_list(h, CFG, {})
+            [it] = [it for it in data["items"] if it["type"] == "read"]
+            self.assertEqual(it["opp_action_id"], 640)
+            self.assertEqual(it["opp_choices"], {"stopped": 1, "continued": 1})
+            self.assertEqual([f["action_id"] for f in it["followups"]], [700])
+            self.assertEqual(it["answer"]["if_continued"], "guard")
+            self.assertEqual(it["stats"]["missed"], 1)
+            view = sp._training_view(it)
+            self.assertIn("止めたら", view["ans"])
+            self.assertIn("読み合い", sp.render_trends(h, CFG, {}))
+
+
+REACT_NAMES = {650: "ATK_6MP", 651: "ATK_5LP", 700: "SPA_TEST_H"}
+
+
+def slow_strike(s, aid=650, startup=26, blocked=False):
+    """P2 が発生 startup F の技を出し、P1 は何もせずに食らう（ガードする）。"""
+    s.p2_names = REACT_NAMES
+    atk, me = s.p[1], s.p[0]
+    s.step(10)
+    atk.update(action_id=aid, action_frame=0, end_frame=40, act_st=ACT["ATCK"])
+    s.step(startup - 1)
+    atk["atk_x"] = 0.0
+    if blocked:
+        me.update(blockstun=15, hitstop=10, act_st=ACT["DEF"], action_id=50)
+    else:
+        me.update(hitstun=20, hitstop=8, act_st=ACT["DAMAGE"], action_id=60, hp=me["hp"] - 900)
+    atk["hitstop"] = 10
+    s.step(30)
+    recover(s)
+
+
+def blocked_special(s, length=70, hitstop=10, blockstun=15):
+    """P2 の必殺技（length F）を P1 が 10F 目でガード。"""
+    s.p2_names = REACT_NAMES
+    atk, me = s.p[1], s.p[0]
+    atk["hurt_x"] = atk["posX"] - 0.3
+    s.step(10)
+    atk.update(action_id=700, action_frame=0, end_frame=length, margin_frame=length, act_st=ACT["SPECIAL"])
+    s.step(10)
+    me.update(blockstun=blockstun, hitstop=hitstop, act_st=ACT["DEF"], action_id=50)
+    atk["hitstop"] = hitstop
+    s.step(length - 10)
+    atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+    s.step(30)
+
+
+class ReactionTest(unittest.TestCase):
+    """見てから反応できた場面: 相手の技を見てから押しても間に合う技・確定するインパクト。"""
+
+    def test_tiers(self):
+        t = sp.reaction_tiers({})
+        self.assertEqual(t, {"easy": 22, "ok": 18, "hard": 15})
+        self.assertEqual(sp.reaction_tiers({"reaction_frames": {"ok": 19}}, live=True), {"easy": 24, "ok": 21, "hard": 17})
+        self.assertEqual([sp.reaction_tier(b, t) for b in (None, 14, 15, 18, 22)], ["none", "none", "hard", "ok", "easy"])
+
+    def test_strike_on_reaction(self):
+        s = Sim()
+        slow_strike(s, startup=26)                 # 発生 26F → 4F の技を 22F 以内に押せば先に当たる
+        slow_strike(s, aid=651, startup=10)        # 発生 10F → 見てからは無理
+        res, page = analyze_sim(s)
+        sr = res["sides"][0]
+        strikes = [r for r in sr.reactions if r.kind == "strike"]
+        # 発生 26F の技は 26F 目に当たる → 4F の技は 21F 後までに押せば、その前に当たる
+        self.assertEqual([(r.opp_action, r.budget, r.tier, r.best_startup, r.outcome) for r in strikes],
+                         [(650, 21, "ok", 4, "missed"), (651, 5, "none", 4, "missed")])
+        self.assertEqual(sp.reactions_shown(sr), [strikes[0]])
+        self.assertIn("見てから反応できた場面", page)
+        self.assertIn("21F 以内に", strikes[0].note)
+        self.assertTrue(strikes[0].my_did.endswith("被弾"), strikes[0].my_did)
+        items = [it for it in sp.timeline_items(sr, res) if it["c"] == "react"]
+        self.assertEqual(len(items), 1)
+        summ = sp.side_summary(res["replay"], sr, 1)
+        [t] = [t for t in summ["train"] if t["type"] == "react"]
+        self.assertEqual((t["opp_action"], t["window"], t["tier"], t["ok"]), (650, 21, "ok", False))
+
+    def test_impact_on_reaction(self):
+        s = Sim(dist=2.5)                          # 通常技は届かない（確反なし）がインパクトは届く距離
+        blocked_special(s, length=70)              # ガードしたあと、まだ 40F 以上動けない → インパクト確定
+        blocked_special(s, length=40)              # 硬直が短い → インパクトは間に合わない
+        res, page = analyze_sim(s)
+        sr = res["sides"][0]
+        impacts = [r for r in sr.reactions if r.kind == "impact"]
+        # 2 回目は、ガードする前（始まって 4F 以内）に押せばアーマーで受けて間に合うが、見てからは無理
+        self.assertEqual([(r.hits_absorbed, r.tier) for r in impacts[1:]], [(1, "none")])
+        [r] = [r for r in sp.reactions_shown(sr) if r.kind == "impact"]
+        self.assertEqual((r.opp_action, r.tier, r.outcome, r.hits_absorbed), (700, "easy", "missed", 0))
+        self.assertGreaterEqual(r.budget, 40)
+        self.assertLess(r.contact_st, impacts[0].stage_timer + 70)
+        self.assertIn("見てからインパクトが確定した", page)
+        self.assertIn("インパクトを押せば確定", r.note)
+
+    def test_impact_through_armor(self):
+        s = Sim()
+        # ガード後は相手が 2F 不利なだけ（確反なし）。ガードする前に押せば 1 発アーマーで受けて間に合う
+        blocked_special(s, length=42, hitstop=5, blockstun=25)
+        res, _ = analyze_sim(s)
+        impacts = [r for r in res["sides"][0].reactions if r.kind == "impact"]
+        self.assertEqual([(r.hits_absorbed, r.budget, r.tier) for r in impacts], [(1, 9, "none")])
+        self.assertEqual([e.outcome for e in res["sides"][0].events if e.outcome in ("missed", "punished")], [])
+
+    def test_impact_out_of_reach(self):
+        s = Sim(dist=4.0)
+        blocked_special(s, length=70)
+        res, _ = analyze_sim(s)
+        self.assertEqual([r for r in res["sides"][0].reactions if r.kind == "impact"], [])
+
+
+def impacts_of(s, fd_of=None):
+    """記録を保存して読み直し、P1 から見たインパクトの場面を返す（fd_of = 相手の技の公式データ）。"""
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "sf6punish_20261201_120000_test.json")
+        s.save(path)
+        rep = sp.load_replay(path)
+    out = []
+    for _, frames in sorted(sp.split_rounds(rep).items()):
+        out += sp.find_impact_reactions(rep, frames, 0, sp.IMPACT_REACH, sp.reaction_tiers({}), fd_of)
+    return out
+
+
+def boxed_special(s, length=40, box=(16, 22), box_x=-1.0):
+    """P2 の必殺技。box の間だけ攻撃判定が P1 のやられ判定まで届くが、P1 は（当たらない位置で）食らわない。
+    30F 目の2段目は P1 がガードする（ヒットストップ 5F・ガード硬直 3F）。"""
+    s.p2_names = REACT_NAMES
+    atk, me = s.p[1], s.p[0]
+    atk["hurt_x"] = atk["posX"] - 0.3
+    me["hurt_x"] = me["posX"] + 0.4
+    s.step(10)
+    atk.update(action_id=700, action_frame=0, end_frame=length, margin_frame=length, act_st=ACT["SPECIAL"])
+    s.step(box[0])
+    atk["atk_x"] = box_x
+    s.step(box[1] - box[0])
+    atk["atk_x"] = None
+    s.step(30 - box[1])
+    me.update(blockstun=3, hitstop=5, act_st=ACT["DEF"], action_id=50)
+    atk["hitstop"] = 5
+    s.step(length - 30)
+    atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+    s.step(30)
+
+
+class ImpactArmorTest(unittest.TestCase):
+    """見てからインパクト: アーマーで受ける攻撃（押していたら当たっていた攻撃も）、アーマーブレイク、相手のアーマー、白ダメージ。"""
+
+    def test_counts_hits_that_would_reach(self):
+        s = Sim(dist=2.5)
+        boxed_special(s)                           # 1段目は実際には当たっていないが、押していたらアーマーで受けていた
+        [r] = impacts_of(s)
+        self.assertEqual(r.hits_absorbed, 2)
+
+    def test_armor_break(self):
+        s = Sim(dist=2.5)
+        boxed_special(s)
+        self.assertEqual(impacts_of(s, lambda aid: {"armor_break": True}), [])
+        self.assertEqual(len(impacts_of(s, lambda aid: {"damage": 1000})), 1)
+
+    def test_white_damage_kills(self):
+        s = Sim(dist=2.5)
+        s.p[0]["hp"] = 900
+        boxed_special(s)
+        self.assertEqual(impacts_of(s, lambda aid: {"damage": 1000}), [])   # 受けた白ダメージで体力が無くなる
+        self.assertEqual(len(impacts_of(s, lambda aid: {"damage": 800})), 1)
+
+    def test_opponent_armor(self):
+        s = Sim(dist=2.5)
+        blocked_special(s, length=70)              # インパクトは相手の技の 60F 目過ぎに当たる
+        self.assertEqual(len(impacts_of(s, lambda aid: {"armor": {"hits": 1}, "active": "10-40"})), 1)   # もうアーマーが無い
+        self.assertEqual(impacts_of(s, lambda aid: {"armor": {"hits": 1}, "active": "10-75"}), [])
+        # アーマーが 50F から → ガードする前に押して（1 発受けて）50F より前に当てる場合だけ（見てからは無理）
+        [r] = impacts_of(s, lambda aid: {"armor": {"hits": 1, "from": 50, "to": 70}})
+        self.assertEqual((r.hits_absorbed, r.tier), (1, "none"))
+        self.assertLess(r.contact_st - r.stage_timer, 50)
+        self.assertEqual(impacts_of(s, lambda aid: {"armor": {"hits": 1}}), [])   # 有効なFが分からなければ最後まであるとみなす
+
+    def test_handled_with_another_move(self):
+        s = Sim(dist=2.5)
+        s.p2_names = REACT_NAMES
+        atk, me = s.p[1], s.p[0]
+        atk["hurt_x"] = atk["posX"] - 0.3
+        s.step(10)
+        atk.update(action_id=700, action_frame=0, end_frame=70, margin_frame=70, act_st=ACT["SPECIAL"])
+        s.step(10)
+        me.update(blockstun=15, hitstop=10, act_st=ACT["DEF"], action_id=50)
+        atk["hitstop"] = 10
+        s.step(35)                                 # 硬直が明けてから 10F 後に…
+        me.update(act_st=ACT["ATCK"], action_id=300, action_frame=0)
+        s.step(5)
+        atk.update(hitstun=30, act_st=ACT["DAMAGE"], action_id=60, hp=atk["hp"] - 1000)   # 自分の技が当たって止めた
+        me.update(combo_count=1)
+        s.step(40)
+        [r] = impacts_of(s)
+        self.assertEqual(r.outcome, "handled")
 
 
 if __name__ == "__main__":
