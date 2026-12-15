@@ -3156,6 +3156,17 @@ def react_note(ev: ReactEvent) -> str:
              f"{ev.best} pressed within {ev.budget}F of {move}{how} starting hits first")
 
 
+def add_impact_notes(reactions: list) -> None:
+    """技で止められた場面のうち、同じ相手の技を見てからインパクトでも確定した（インパクトの表に出る）ものは、備考に書き添える。"""
+    impacts = {(r.round, r.stage_timer): r for r in reactions if r.kind == "impact" and r.tier != "none"}
+    for r in reactions:
+        imp = impacts.get((r.round, r.stage_timer)) if r.kind == "strike" and r.tier != "none" else None
+        if imp is None:
+            continue
+        r.note += L(f"。インパクトでも確定（余裕 {imp.budget}F・{react_tier_label(imp.tier)}）",
+                    f". Drive Impact is also guaranteed (window {imp.budget}F, {react_tier_label(imp.tier)})")
+
+
 # ---------------------------------------------------------------------------
 # 被弾（相手の攻撃を食らい始めた場面。コンボの2発目以降は数えない）
 # ---------------------------------------------------------------------------
@@ -3698,7 +3709,8 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
         punish_at = [(e.round, e.stage_timer) for e in sr.events if e.outcome in ("missed", "punished", "unverified")]
         sr.reactions = [r for r in sr.reactions if r.kind != "impact" or not any(
             rr == r.round and r.stage_timer <= st <= (r.contact_st or r.stage_timer) for rr, st in punish_at)]
-        by_contact = {(r.round, r.contact_st): r for r in sr.reactions if r.kind == "strike" and r.contact_st is not None}
+        add_impact_notes(sr.reactions)
+        by_contact ={(r.round, r.contact_st): r for r in sr.reactions if r.kind == "strike" and r.contact_st is not None}
         for e in sr.events:
             if e.gap_contact_st is not None:
                 e.gap_react = by_contact.get((e.round, e.gap_contact_st))

@@ -8,6 +8,7 @@
   as yours by name or side, mirror matches included. Matches recorded before this update still use the character guess.
 - **Reactable moments**: a move you have measured is judged with its measured reach only. Before, the official move's rough reach could also be used,
   so a short move (e.g. an anti-air crouching heavy punch) was suggested against a move it could not reach.
+  When Drive Impact on reaction is also guaranteed against the same move, the note says so (with its window).
 
 - **古いファイルの削除**: レポート一覧に「3日より前」「5日より前」「7日より前」「10日より前」のボタンを追加しました。古い記録（`reframework/data`）・
   レポート・録画の件数と容量を表示し、確認してから削除します。負け方の傾向・推移の集計（`match_history.json`）と技の実測は残ります。
@@ -17,6 +18,7 @@
   自分の試合として集計します。この更新より前に記録した試合は、これまでどおり使用キャラから推定します。
 - **見てから反応できた場面**: 実測した技は実測のリーチだけで判定するようにしました。これまでは公式の技の目安のリーチでも判定していたため、
   届かない技（対空のしゃがみ強Pなど）を「見てから間に合う」と出すことがありました。
+  同じ相手の技を見てからインパクトでも確定する場面は、備考に「インパクトでも確定（余裕 ○F）」と書き添えます。
 
 ## What's new in 1.3.0-beta / 1.3.0-beta の変更点
 

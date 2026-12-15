@@ -2744,6 +2744,20 @@ class ReactionTest(unittest.TestCase):
         [r] = sp.find_strike_reactions(rep, frames, 0, [official, measured, other], tiers)
         self.assertIn("立ち弱P", r.best)
 
+    def test_strike_note_mentions_impact(self):
+        """同じ相手の技を見てからインパクトでも確定するなら、技で止める場面の備考に書き添える。"""
+        def ev(kind, st, budget, tier):
+            r = sp.ReactEvent(kind, 0, 0, st, 90, 900, opp_move_name="花蝶扇", budget=budget, tier=tier,
+                              best="立ち中K（8F）" if kind == "strike" else None)
+            r.note = sp.react_note(r)
+            return r
+        strike, impact = ev("strike", 538, 23, "easy"), ev("impact", 538, 30, "easy")
+        other, far = ev("strike", 700, 20, "ok"), ev("impact", 700, 10, "none")   # インパクトは見てからは無理
+        sp.add_impact_notes([strike, impact, other, far])
+        self.assertTrue(strike.note.endswith("。インパクトでも確定（余裕 30F・見てから余裕）"), strike.note)
+        self.assertNotIn("インパクト", other.note)
+        self.assertNotIn("でも確定", impact.note)
+
     def test_impact_on_reaction(self):
         s = Sim(dist=2.5)                          # 通常技は届かない（確反なし）がインパクトは届く距離
         blocked_special(s, length=70)              # ガードしたあと、まだ 40F 以上動けない → インパクト確定
