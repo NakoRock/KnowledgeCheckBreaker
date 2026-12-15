@@ -3354,11 +3354,15 @@ def find_damage_events(rep: Replay, frames: list, victim: int) -> list:
         ev.drive_rush = any(re.search(r"_CTA_(DASH|RUSH)$", str(names.get(f.p[atk].get("action_id"), "")).upper())
                             for f in frames[max(0, k - 40):k])
         ev.trade = any(_got_hit(rep, frames[j - 1].p[atk], frames[j].p[atk]) for j in range(max(1, k - 2), min(len(frames), k + 3)))
-        thrown = _act_name(rep, cu[victim]) == "HOLD"
+        up = str(ev.attacker_internal or "").upper()
+        # 投げ: 掴まれた状態（HOLD）になった。ただし打撃が当たってから演出に入る SA・CA（神龍烈破など）でも HOLD になるので、
+        # 技名が投げ（NGA = 投げ。通常投げ・コマンド投げ）か、投げ判定が出ていたときだけ。技名が分からない古い記録は HOLD だけで決める
+        thrown = _act_name(rep, cu[victim]) == "HOLD" and (
+            not up or bool(re.search(r"(^|_)NGA(_|$)|THROW", up))
+            or any(f.p[atk].get("thr_x") is not None for f in frames[max(0, k - 4):k + 1]))
         if state in LEARN_BUSY:
             ev.my_action = pv[victim].get("action_id")
             ev.my_phase, ev.my_whiffed = _my_action_phase(frames, k, victim)
-        up = str(ev.attacker_internal or "").upper()
         if thrown:
             ev.cause = "throw"
         elif re.match(r"^ATK_CTA(?!_4)", up):

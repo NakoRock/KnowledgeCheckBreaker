@@ -14,7 +14,7 @@ import sf6_punish as sp  # noqa: E402
 sp.LANG = "ja"  # テストは日本語表示の文言で確認する
 sp.DEFAULT_EXCLUDED = os.path.join(tempfile.mkdtemp(), "excluded_moves.json")
 
-ACT = {"FOOTWORK": 0, "ATCK": 1, "DEF": 2, "DAMAGE": 3, "WALK": 4, "SUPER": 5, "SPECIAL": 6}
+ACT = {"FOOTWORK": 0, "ATCK": 1, "DEF": 2, "DAMAGE": 3, "WALK": 4, "SUPER": 5, "SPECIAL": 6, "HOLD": 7}
 PCOLS = ["action_id", "action_frame", "end_frame", "margin_frame", "act_st", "hitstun", "blockstun",
          "hitstop", "hp", "posX", "posY", "drive", "burnout", "combo_count", "combo_damage", "counter_fw", "counter_dm",
          "super", "facing", "atk_x", "thr_x", "hurt_x", "thurt_x", "shot_x"]
@@ -2303,6 +2303,27 @@ class DamageTest(unittest.TestCase):
         self.assertEqual(d.attacker_action, 610)
         self.assertIn("の被弾</h2>", page)
         self.assertIn("差し合いで被弾", page)
+
+    def test_thrown_or_held_by_super(self):
+        """掴まれた状態（HOLD）になっても、打撃から演出に入る SA・CA（神龍烈破など）は「投げられた」にしない。"""
+        names = {800: "NGA_6", 801: "CAA_SHINRYUREPPA", 802: "CAA2_SYUNGOKUSATU_HIT"}
+        for aid, thr, want in ((800, False, "throw"), (801, False, "neutral"), (802, True, "throw")):
+            s = Sim()
+            s.p2_names = names
+            s.step(30)
+            atk, me = s.p[1], s.p[0]
+            atk.update(action_id=aid, action_frame=0, end_frame=60, act_st=ACT["SUPER" if aid != 800 else "ATCK"])
+            s.step(5)
+            if thr:
+                atk["thr_x"] = me["posX"]   # 投げ判定（瞬獄殺は投げ）
+            s.step(1)
+            atk["thr_x"] = None
+            me.update(act_st=ACT["HOLD"], action_id=70, hp=me["hp"] - 1200)
+            s.step(40)
+            recover(s)
+            res, _ = analyze_sim(s)
+            [d] = res["sides"][0].damage_events
+            self.assertEqual(d.cause, want, names[aid])
 
     def test_beaten_during_startup(self):
         s = Sim()
