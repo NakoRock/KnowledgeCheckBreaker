@@ -20,6 +20,7 @@ from sf6_punish import __version__  # noqa: E402
 
 FILES = [  # (プロジェクト内のパス, zip 内のパス)
     ("reframework/autorun/sf6_punish_capture.lua", "reframework/autorun/sf6_punish_capture.lua"),
+    ("LICENSE", "KnowledgeCheckBreaker/LICENSE.txt"),
     ("release/README.md", "KnowledgeCheckBreaker/README.md"),
     ("release/README_JA.md", "KnowledgeCheckBreaker/README_JA.md"),
     ("start_watch.bat", "KnowledgeCheckBreaker/start_watch.bat"),

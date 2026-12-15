@@ -1,0 +1,61 @@
+Knowledge Check Breaker
+Copyright (c) 2026 AjiNek0 (GitHub: NakoRock). All rights reserved.
+
+日本語は下にあります。
+
+This software is not open source. No license is granted except as written below.
+
+You MAY:
+- Download it from the official pages (the Nexus Mods page
+  https://www.nexusmods.com/streetfighter6/mods/4535 and the GitHub releases of
+  https://github.com/NakoRock/KnowledgeCheckBreaker), install it and use it for free.
+- Read the source code, and change it for your own personal use on your own PC.
+- Share links to the official pages.
+- Post screenshots and videos of the reports and of the mod in use.
+
+You MAY NOT, without written permission from the author:
+- Redistribute it: re-upload it, or any part of it, to other sites, file hosts, mod packs
+  or Discord servers, whether changed or not. Link to the official pages instead.
+- Publish or distribute modified versions, or other works that include or are based on
+  its code or files.
+- Sell it, or charge for access to it.
+
+To ask for permission, contact the author through the Nexus Mods page.
+
+Not covered by this notice (they keep their own licenses and owners):
+- The bundled Python (Python Software Foundation License, see python/LICENSE.txt).
+- Street Fighter 6 move names and frame data, which belong to CAPCOM.
+- REFramework and FFmpeg, which are not included.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. THE AUTHOR IS NOT LIABLE FOR
+ANY DAMAGE OR LOSS ARISING FROM ITS USE, INCLUDING ACCOUNT SUSPENSION OR BANS. USE AT YOUR OWN RISK.
+
+----------------------------------------------------------------------------------------------
+
+Knowledge Check Breaker
+Copyright (c) 2026 AjiNek0 (GitHub: NakoRock). All rights reserved.
+
+このソフトウェアはオープンソースではありません。下に書いたこと以外の利用は許諾していません。
+
+してよいこと:
+- 公式の配布ページ（Nexus Mods のページ https://www.nexusmods.com/streetfighter6/mods/4535 と
+  https://github.com/NakoRock/KnowledgeCheckBreaker のリリース）から入手し、無料で導入・使用すること。
+- ソースコードを読むこと。自分の PC で、自分で使うために改変すること。
+- 公式の配布ページへのリンクを共有すること。
+- レポートや使っている様子のスクリーンショット・動画を投稿すること。
+
+作者の書面（メッセージを含む）による許可なく、してはいけないこと:
+- 再配布: 改変の有無にかかわらず、全体または一部をほかのサイト・アップローダー・MOD パック・
+  Discord サーバーなどにアップロードすること。共有するときは公式の配布ページへのリンクにしてください。
+- 改変版や、このソフトウェアのコード・ファイルを含む（またはもとにした）ものを公開・配布すること。
+- 販売すること、利用に料金を取ること。
+
+許可の依頼は、Nexus Mods のページから作者に連絡してください。
+
+次のものはこの表示の対象外です（それぞれのライセンス・権利者に従います）:
+- 同梱の Python（Python Software Foundation License。python/LICENSE.txt）
+- Street Fighter 6 の技名・フレームデータ（権利は CAPCOM に帰属）
+- REFramework・FFmpeg（同梱していません）
+
+このソフトウェアは「現状のまま」提供され、いかなる保証もありません。使用によって生じた損害
+（アカウントの停止・BAN を含む）について、作者は責任を負いません。自己責任で使用してください。

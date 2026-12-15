@@ -418,3 +418,8 @@ Python は同梱しているので、入れる必要はありません（`Knowle
 - [REFramework](https://github.com/praydog/REFramework) — praydog
 - ゲーム内データの所在の参考: [rkaganda/SF6_replay_capture](https://github.com/rkaganda/SF6_replay_capture)、[shotokan-sf6/mods](https://github.com/shotokan-sf6/mods)（docs/capture-reference.md、export_moves.lua の読み方）
 - 当たり判定の読み方の参考: [WistfulHopes/SF6Mods](https://github.com/WistfulHopes/SF6Mods)（info_display.lua / disp_hitboxes.lua）
+
+## ライセンス
+オープンソースではありません（All rights reserved）。詳しくは `LICENSE.txt` を見てください。
+使うこと・コードを読むこと・自分で使うために改変することは自由です。**再配布（改変の有無を問わず）と改変版の公開は、許可なくしないでください。**
+共有するときは [Nexus Mods のページ](https://www.nexusmods.com/streetfighter6/mods/4535) へのリンクにしてください。

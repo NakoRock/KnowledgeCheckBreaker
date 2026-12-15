@@ -423,3 +423,8 @@ Move names and frame data belong to CAPCOM. See `KnowledgeCheckBreaker/tools/REA
 - [REFramework](https://github.com/praydog/REFramework) by praydog
 - Game data locations: [rkaganda/SF6_replay_capture](https://github.com/rkaganda/SF6_replay_capture), [shotokan-sf6/mods](https://github.com/shotokan-sf6/mods) (docs/capture-reference.md, export_moves.lua approach)
 - Hitbox reading: [WistfulHopes/SF6Mods](https://github.com/WistfulHopes/SF6Mods) (info_display.lua / disp_hitboxes.lua)
+
+## License
+All rights reserved — this is not open source. See `LICENSE.txt`.
+You may use it, read the code and change it for your own use. **Redistributing it (changed or not) and publishing modified versions
+are not allowed without permission**; share a link to the [Nexus Mods page](https://www.nexusmods.com/streetfighter6/mods/4535) instead.

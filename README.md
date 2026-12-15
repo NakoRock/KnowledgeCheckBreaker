@@ -74,5 +74,6 @@ To publish a release, push a tag (`git tag v1.2.0-beta && git push origin v1.2.0
 
 ## License
 
-No license is granted: all rights reserved. You may read the code; for reuse, modification or redistribution, please ask first
-(see the permissions on the Nexus Mods page).
+All rights reserved — this is not open source. See [LICENSE](LICENSE).
+You may use it, read the code and change it for your own use. Redistributing it (changed or not) and publishing modified versions
+are not allowed without permission; share a link to the [Nexus Mods page](https://www.nexusmods.com/streetfighter6/mods/4535) instead.
