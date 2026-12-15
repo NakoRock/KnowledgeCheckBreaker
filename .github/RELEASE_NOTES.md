@@ -4,11 +4,15 @@
   video files would be deleted and their size, then delete them after you confirm. The trends (`match_history.json`) and measured moves are kept.
 - **Trends**: an opponent you face very often (e.g. many Ken vs Akuma matches without player names) is no longer taken as your own character,
   so those matches are no longer dropped from the trends as "could not tell which side is you".
+- **Online matches (Live edition)**: both player names and the side you controlled are now recorded, so online matches are counted
+  as yours by name or side, mirror matches included. Matches recorded before this update still use the character guess.
 
 - **古いファイルの削除**: レポート一覧に「3日より前」「5日より前」「7日より前」「10日より前」のボタンを追加しました。古い記録（`reframework/data`）・
   レポート・録画の件数と容量を表示し、確認してから削除します。負け方の傾向・推移の集計（`match_history.json`）と技の実測は残ります。
 - **傾向・推移**: よく当たる相手キャラ（名前の無い記録でケン対豪鬼ばかり、など）を自分のキャラと誤って判定し、
   その試合を「どちらが自分か判定できず除外」にしていた問題を直しました。
+- **オンライン対戦（Live 版）**: 両者の名前と自分が操作した側を記録するようにしました。ミラー戦も含めて、名前か操作した側で
+  自分の試合として集計します。この更新より前に記録した試合は、これまでどおり使用キャラから推定します。
 
 ## What's new in 1.3.0-beta / 1.3.0-beta の変更点
 

@@ -2477,6 +2477,33 @@ class HistoryTest(unittest.TestCase):
         picked, _ = sp.my_sides(h, dict(CFG, trend_sources=["online", "replay", "offline"]))
         self.assertIn("g", [e["capture"] for e, _, _ in picked])
 
+    def test_online_self_side(self):
+        """オンライン対戦: 記録スクリプトが読んだ自分の側（self_side）で決める。ミラー戦・名前が my_names と違っても使える。"""
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "reports")
+            data_dir = os.path.join(td, "data")
+            os.makedirs(data_dir)
+            h = sp.MatchHistory(os.path.join(td, "match_history.json"))
+            for i, (side, chars) in enumerate(((1, (10, 10)), (0, (10, 22)), (None, (10, 10)))):
+                path = os.path.join(td, f"sf6punish_2026120{i + 1}_120000_live.json")
+                missed_punish_capture(path, p1="a", p2="b", chars=chars, source="online", saved_at=f"2026-12-0{i + 1} 12:00:00")
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                data["info"].update(rep_chars={"p1": [chars[0]], "p2": [chars[1]]}, name_source="battle_hud")
+                if side is not None:
+                    data["info"]["self_side"] = side
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+                sp.write_report(path, dict(CFG, my_names=["renamed"], framedata=os.path.join(td, "none.json")),
+                                out, None, sp.LearnedDB(None), h, data_dir)
+            h2 = sp.MatchHistory(h.path)
+            self.assertEqual(sorted(e.get("self_side") for e in h2.matches.values() if e.get("self_side") is not None), [0, 1])
+            self.assertEqual([e["names"] for e in h2.matches.values()], [["a", "b"]] * 3)   # 名前も残る
+            picked, st = sp.my_sides(h2, dict(CFG, my_names=["renamed"]))
+            self.assertEqual([(e["capture"][:18], s["side"], g) for e, s, g in picked],
+                             [("sf6punish_20261201", 1, False), ("sf6punish_20261202", 0, False)])
+            self.assertEqual((st["named"], st["skipped"]), (2, 0))   # 3試合目は名前が違うので使わない
+
     def test_frequent_opponent_is_not_my_character(self):
         """よく当たる相手キャラ（自分のキャラがいる試合にしか出てこない）は、自分のキャラとみなさない。"""
         h = sp.MatchHistory(None)

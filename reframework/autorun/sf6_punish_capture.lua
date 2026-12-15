@@ -146,14 +146,18 @@ local function network_game_mode()
     end))
 end
 
-local function local_game_mode()
+local function battle_hud_manager()
     local gui = sdk.get_managed_singleton("app.GuiManager")
     local hud = gui and safe(function() return gui:get_field("<Hud>k__BackingField") end)
     if not hud then return nil end
-    local bhud = nil
     for _, h in ipairs(to_list(safe(function() return hud:get_field("mHudManagerList") end))) do
-        if type_name(h) == "app.BattleHudManager" then bhud = h break end
+        if type_name(h) == "app.BattleHudManager" then return h end
     end
+    return nil
+end
+
+local function local_game_mode()
+    local bhud = battle_hud_manager()
     local desc = bhud and safe(function() return bhud:get_field("<BattleDesc>k__BackingField") end)
     return rule_mode(desc and safe(function() return desc:get_field("Rule") end))
 end
@@ -523,6 +527,62 @@ local function rep_chars_of(pinfo)
     return out
 end
 
+-- オンライン対戦の両者（対戦画面の表示データ app.battle.FighterDesc。[1] = P1, [2] = P2）。
+--   Profile.FighterName = 名前、Profile.ShortId = ユーザーコード、FighterId = キャラ。
+--   自分の側: PadId がこの PC のパッド（0 以上。相手は -2）、SessionMemberIndex が
+--   NetworkManager の SelfBattleMemberInfo.MemberIndex と同じ側。両方読めて食い違うときは決めない。
+local function str_of(v)
+    if v == nil then return nil end
+    if type(v) == "string" then return v end
+    local s = safe(function() return v:call("ToString()") end)
+    if type(s) == "string" then return s end
+    return nil
+end
+
+local function self_member_index()
+    local nm = sdk.get_managed_singleton("app.network.NetworkManager")
+    if not nm then return nil end
+    return num(safe(function()
+        return nm:get_field("<Session>k__BackingField"):get_field("<FGBattle>k__BackingField")
+            :get_field("<SelfBattleMemberInfo>k__BackingField"):get_field("MemberIndex")
+    end))
+end
+
+local function read_online_fighters(info)
+    local bhud = battle_hud_manager()
+    local core = bhud and safe(function() return bhud:get_field("<BattleCore>k__BackingField") end)
+    local descs = to_list(core and safe(function() return core:get_field("_FighterDescs") end))
+    if #descs < 2 then return end
+    local my_member = self_member_index()
+    local names, ids, chars, pads, members = {}, {}, {}, {}, {}
+    for i = 1, 2 do
+        local d = descs[i]
+        local prof = d and safe(function() return d:get_field("Profile") end)
+        names[i] = prof and str_of(safe(function() return prof:get_field("FighterName") end))
+        ids[i] = prof and num(safe(function() return prof:get_field("ShortId") end))
+        chars[i] = d and num(safe(function() return d:get_field("FighterId") end))
+        local pad = d and num(safe(function() return d:get_field("PadId") end))
+        if pad and pad >= 0 then pads[#pads + 1] = i - 1 end
+        local smi = d and num(safe(function() return d:get_field("SessionMemberIndex") end))
+        if my_member and my_member >= 0 and smi == my_member then members[#members + 1] = i - 1 end
+    end
+    if not info.p1_name and not info.p2_name and (names[1] or names[2]) then
+        info.p1_name, info.p2_name = names[1], names[2]
+        -- 解析側の check_names が、記録したキャラと比べて名前がこの試合のものか確かめる
+        info.rep_chars = { p1 = { chars[1] }, p2 = { chars[2] } }
+        info.name_source = "battle_hud"
+    end
+    info.short_ids = { ids[1], ids[2] }
+    local by_pad = #pads == 1 and pads[1] or nil
+    local by_member = #members == 1 and members[1] or nil
+    info.self_side_by = { pad = by_pad, member = by_member }
+    if by_pad ~= nil and by_member ~= nil then
+        if by_pad == by_member then info.self_side = by_pad end
+    else
+        info.self_side = by_pad or by_member
+    end
+end
+
 local function read_replay_info()
     local info = data.info
     info.move_names = { p1 = safe(function() return read_move_names(0) end), p2 = safe(function() return read_move_names(1) end) }
@@ -555,6 +615,7 @@ local function read_replay_info()
             end
         end
     end
+    if match_kind == "online" then pcall(read_online_fighters, info) end
     info.act_st_names = ACT_ST_NAMES
     info.video_session = video_session
     info.saved_at = safe(function() return os.date("%Y-%m-%d %H:%M:%S") end)

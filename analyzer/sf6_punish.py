@@ -6142,6 +6142,8 @@ def history_entry(result: dict, capture: str, report: str) -> dict:
     return {"v": HISTORY_VERSION, "capture": os.path.basename(capture), "report": report,
             "saved_at": str(info.get("saved_at") or ""), "source": str(info.get("source") or ""),
             "chars": [rep.char_id(0), rep.char_id(1)], "names": [n if isinstance(n, str) else None for n in names],
+            # オンライン対戦で記録スクリプトが読んだ、この PC で操作していた側（0 = P1, 1 = P2）
+            "self_side": info.get("self_side") if info.get("self_side") in (0, 1) else None,
             "sides": [side_summary(rep, sr, min_adv) for sr in result["sides"]]}
 
 
@@ -6198,7 +6200,7 @@ def _my_char_ids(cfg: dict) -> set:
 
 def my_sides(history: MatchHistory, cfg: dict) -> tuple[list, dict]:
     """集計に使う（試合, 自分の側の要約, 推定か）の一覧（古い順）と、内訳。
-    名前が my_names と一致する側を自分とする。名前の分からない記録（オンライン対戦中・CPU戦など）は、
+    オンライン対戦で自分の側（self_side）が記録されていればその側、それ以外は名前が my_names と一致する側を自分とする。名前の分からない記録（オンライン対戦中・CPU戦など）は、
     my_characters か、よく使っているキャラ（名前の分かる試合で使ったキャラ・全試合の MAIN_CHAR_SHARE 以上に出てくるキャラ）
     が片方の側だけにいれば、その側を自分とみなす（ミラー戦は決められないので外す）。"""
     names = {n.lower() for n in my_names_of(cfg)}
@@ -6208,6 +6210,9 @@ def my_sides(history: MatchHistory, cfg: dict) -> tuple[list, dict]:
     by_name, unknown = [], []
     for e in entries:
         sides = {s.get("side"): s for s in e.get("sides") or [] if isinstance(s, dict)}
+        if e.get("self_side") in sides and e.get("self_side") in (0, 1):
+            by_name.append((e, sides[e["self_side"]], False))
+            continue
         hit = [i for i, n in enumerate(e.get("names") or []) if isinstance(n, str) and n.lower() in names and i in sides]
         has_names = any(isinstance(n, str) and n for n in (e.get("names") or []))
         if len(hit) == 1:
@@ -6588,9 +6593,9 @@ def render_trends(history: MatchHistory, cfg: dict, framedata: dict | None) -> s
     used = sorted(trend_sources(cfg))
     note = L("集計: " + "・".join(src_ja.get(x, x) for x in used) + "（punish_config.json の trend_sources で変更）。",
              "Counting " + ", ".join(src_en.get(x, x) for x in used) + " (change with trend_sources in punish_config.json). ")
-    note += L(f"自分の側: 名前で判定 {stats['named']} 試合・使用キャラから推定 {stats['guessed']} 試合"
+    note += L(f"自分の側: 名前・操作した側で判定 {stats['named']} 試合・使用キャラから推定 {stats['guessed']} 試合"
              + (f"・判定できず除外 {stats['skipped']} 試合（ミラー戦など）" if stats["skipped"] else "") + "。",
-             f"Your side: by name in {stats['named']} matches, guessed from your characters in {stats['guessed']}"
+             f"Your side: by name or controlled side in {stats['named']} matches, guessed from your characters in {stats['guessed']}"
              + (f", {stats['skipped']} skipped (mirror matches etc.)" if stats["skipped"] else "") + ".")
     if stats["mains"]:
         note += L(" 自分のキャラ: ", " Your characters: ") + "、".join(_char_label(framedata, c) for c in stats["mains"]) + \
