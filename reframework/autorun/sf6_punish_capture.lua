@@ -79,6 +79,11 @@ end
 
 local function read_sfix(obj)
     if obj == nil then return nil end
+    -- via.sfix は 16.16 固定小数点。環境によって ToString() が固定値を返すため v を優先する。
+    local ok, raw = pcall(function() return obj.v end)
+    if ok and type(raw) == "number" then
+        return raw / 65536.0
+    end
     return tonumber(obj:call("ToString()"))
 end
 
