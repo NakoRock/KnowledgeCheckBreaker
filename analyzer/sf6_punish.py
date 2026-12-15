@@ -1033,7 +1033,7 @@ LEARN_MAX_FRAMES = 120
 LEARN_MAX_REACH = {"strike": 8.0, "throw": 2.5}
 LEARN_MAX_SHOT_REACH = 20.0  # 飛び道具は画面端まで届くので別枠
 LEARN_PROFILE_FRAMES = 15  # 発生から何フレーム分、先端の位置を記録するか
-LEARNED_DB_VERSION = 4  # 計測方法を直したら上げる（古い実測データは捨てて、残っている記録から作り直す）
+LEARNED_DB_VERSION = 5  # 計測方法を直したら上げる（古い実測データは捨てて、残っている記録から作り直す）。5: 全体F（totals）を追加
 
 
 SUPER_FREEZE_MIN = 20  # これ以上続けて相手が完全に止まっていたら SA の暗転とみなす
@@ -1152,6 +1152,72 @@ def _learn_samples(rep: Replay) -> list:
     return out
 
 
+def _gauge_spent(frames: list, i: int, side: int) -> str:
+    """frames[i] で出した技が使ったゲージ（"OD" / "DI" / "SA1"〜"SA3" / ""）。出す直前から6F以内（その技を続けている間）の減り方で見る。
+    （中波動拳が1F後に OD 波動拳に変わったときなど、次の技が使ったゲージを数えない）"""
+    prev = frames[i - 1].p[side]
+    aid = frames[i].p[side].get("action_id")
+    win = []
+    for f in frames[i:i + 6]:
+        if f.p[side].get("action_id") != aid:
+            break
+        win.append(f.p[side])
+    for col, kind in (("super", "super"), ("drive", "drive")):
+        v0 = prev.get(col)
+        if v0 is None:
+            continue
+        drop = v0 - min((p.get(col) if p.get(col) is not None else v0) for p in win)
+        if drop >= 5000:
+            return _learned_resource({"resource": kind, "cost": int(round(drop / 10000.0)) * 10000}) or ""
+    return ""
+
+
+def _action_startup(frames: list, i: int, side: int) -> int | None:
+    """frames[i] で始まった技の発生F（その技自身のフレーム数で、攻撃判定・投げ判定・新しい飛び道具が最初に出たフレーム）。
+    別の技から続けて出した技でも、その技の始まりから数える。判定が出る前に別の動作に変わったら None。"""
+    p0 = frames[i].p[side]
+    aid = p0.get("action_id")
+    shot0 = frames[i - 1].p[side].get("shot_x") is not None
+    for f in frames[i:i + 90]:
+        p = f.p[side]
+        if p.get("action_id") != aid or p.get("action_frame") is None:
+            return None
+        if p.get("atk_x") is not None or p.get("thr_x") is not None or (not shot0 and p.get("shot_x") is not None):
+            return int(p["action_frame"]) + 1
+        if p.get("shot_x") is None:
+            shot0 = False  # 前の飛び道具が消えた（ここから出た弾はこの技のもの）
+    return None
+
+
+def _start_samples(rep: Replay) -> list:
+    """(キャラID, 技ID, 全体F, ゲージ消費, 発生F) のリスト。技を出すたびに1つ（派生・連携の途中で出した技も含む）。
+    全体F = 技を出した瞬間（action_frame 0）の margin_frame。ため・入力待ちで伸びることはあっても、
+    技を出した時点の値は公式の「持続の終わり＋硬直」と同じになる。
+    ゲージ消費は、使っていれば必ず記録し、「使っていない」は何もしていない状態から出したときだけ記録する
+    （OD 昇龍拳の着地のように、ゲージを使う技の後半の動作は、それ自体ではゲージを使わないため）。"""
+    out = []
+    names = rep.act_st_names or {}
+
+    def busy(p):
+        st = p.get("act_st")
+        return st is None or names.get(int(st), "") in LEARN_BUSY
+    for side in (0, 1):
+        cid = rep.char_id(side)
+        if cid is None:
+            continue
+        for frames in split_rounds(rep).values():
+            for i in range(1, len(frames)):
+                prev, cur = frames[i - 1].p[side], frames[i].p[side]
+                aid, mf = cur.get("action_id"), cur.get("margin_frame")
+                if aid is None or aid == prev.get("action_id") or cur.get("action_frame") != 0 or not mf or mf <= 0:
+                    continue
+                res = _gauge_spent(frames, i, side)
+                if not res and (not names or busy(prev)):
+                    res = None
+                out.append((str(cid), str(int(aid)), int(mf), res, _action_startup(frames, i, side)))
+    return out
+
+
 def _mode(counts: dict):
     return max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0] if counts else None
 
@@ -1174,6 +1240,9 @@ class LearnedDB:
         self.files: list = []
         self.chars: dict = {}
         self.names: dict = {}   # キャラID → {技ID: ゲーム内部の技名}（記録スクリプトが保存したもの）
+        # キャラID → {技ID: {"t": {全体F: 回数}, "r": {ゲージ消費: 回数}, "s": {発生F: 回数}}}（技を出すたびに記録。派生・連携の途中で出た技も含む）
+        # 全体F = 技を出した瞬間の margin_frame（公式の「持続の終わり＋硬直」と同じ）
+        self.starts: dict = {}
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
@@ -1183,6 +1252,7 @@ class LearnedDB:
                     self.chars = raw.get("chars", {})
                     # 読み取りに失敗した表（全部 BAS_STD_Loop など）は捨てる
                     self.names = {c: t for c, t in (raw.get("names") or {}).items() if valid_name_table(t)}
+                    self.starts = raw.get("starts") or {}
             except (OSError, ValueError):
                 pass
 
@@ -1201,6 +1271,13 @@ class LearnedDB:
             mv["res"][rk] = mv["res"].get(rk, 0) + 1
             mv["reach"] = (mv["reach"] + [reach])[-40:]
             mv["prof"] = (mv.get("prof", []) + [list(prof)])[-40:]
+        for cid, aid, total, res, startup in _start_samples(rep):
+            st = self.starts.setdefault(cid, {}).setdefault(aid, {"t": {}, "r": {}, "s": {}})
+            st["t"][str(total)] = st["t"].get(str(total), 0) + 1
+            if res is not None:
+                st["r"][res] = st["r"].get(res, 0) + 1
+            if startup is not None:
+                st.setdefault("s", {})[str(startup)] = st.setdefault("s", {}).get(str(startup), 0) + 1
         self.files.append(key)
         return len(samples)
 
@@ -1220,9 +1297,37 @@ class LearnedDB:
                 out[int(aid)] = int(_mode(counts))
         return out
 
+    def move_totals(self, char_id, key: str = "t") -> dict:
+        """技ID(int) → 記録した全体F（key="s" なら、その技自身のフレーム数で数えた発生F）。毎回同じ値のものだけ。"""
+        out = {}
+        for aid, st in (self.starts.get(str(char_id)) or {}).items():
+            counts = st.get(key) or {}
+            if counts and max(counts.values()) * 2 >= sum(counts.values()):
+                out[int(aid)] = int(_mode(counts))
+        return out
+
+    def move_resources(self, char_id) -> dict:
+        """技ID(int) → 実測したゲージ消費（"OD" / "DI" / "SA1"〜"SA3" / ""＝消費なし）。記録の無い技は含めない。
+        技を出すたびの記録（starts）を使い、毎回同じでなければ含めない。無ければ発生を実測したときの記録（chars）。"""
+        out = {}
+        for aid, st in (self.starts.get(str(char_id)) or {}).items():
+            counts = st.get("r") or {}
+            if counts and max(counts.values()) * 2 > sum(counts.values()):
+                out[int(aid)] = _mode(counts)
+        for aid, mv in (self.chars.get(str(char_id)) or {}).items():
+            if int(aid) in out:
+                continue
+            res = _mode(mv.get("res") or {})
+            if res is None:
+                continue
+            r, _, c = res.partition(":")
+            out[int(aid)] = "" if r == "none" else (_learned_resource({"resource": r, "cost": int(c or 0)}) or "")
+        return out
+
     def namer(self, char_id, framedata: dict | None) -> "MoveNamer":
         internal = {int(k): v for k, v in (self.names.get(str(char_id)) or {}).items()}
-        return MoveNamer(internal, (framedata or {}).get(str(char_id)), self.startups(char_id))
+        return MoveNamer(internal, (framedata or {}).get(str(char_id)), self.startups(char_id), KNOWN_MOVES.get(str(char_id)),
+                         self.move_totals(char_id), self.move_resources(char_id), self.move_totals(char_id, "s"))
 
     def moves(self, char_id) -> dict:
         """技ID → {kind, startup, reach, profile, resource, cost, n}"""
@@ -1256,8 +1361,22 @@ class LearnedDB:
             return
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"version": LEARNED_DB_VERSION, "files": self.files[-2000:], "chars": self.chars, "names": self.names}, f, ensure_ascii=False)
+            json.dump({"version": LEARNED_DB_VERSION, "files": self.files[-2000:], "chars": self.chars, "names": self.names,
+                       "starts": self.starts}, f, ensure_ascii=False)
         os.replace(tmp, self.path)
+
+
+# 内部名と発生Fだけでは公式の技名が決まらない技の、確認済みの対応（キャラID → {技ID: (内部名, 公式の技名)}）。
+# 内部名が一致したときだけ使う（アップデートで技IDがずれても、別の技に名前を付けないように）。
+KNOWN_MOVES = {
+    "2": {956: ("SPA_SYORYU_START", "中 ライジングアッパー")},
+    "5": {1001: ("SPA_02_LOW", "弱 デガジェ")},
+    "7": {957: ("SPA_SP1", "弱 トルバラン"), 958: ("SPA_SP1", "弱 トルバラン")},
+    "10": {958: ("SPA_SYORYU_START_FUNJIN", "OD 昇龍拳")},
+    "11": {974: ("SPA_3_M_RollingSobat", "クイックローリングソバット")},
+    "14": {957: ("SPA_SPINING_MIXER_H", "強 スピニング・ミキサー"), 666: ("ATK_3HK", "クレセントキック")},
+    "34": {986: ("SPA_03", "弱 神気の巨巌")},  # 弱・中・強とも発生25F（どれでも判定は同じ）
+}
 
 
 STRENGTH_JA = {"L": "弱", "M": "中", "H": "強"}
@@ -1334,8 +1453,13 @@ class MoveNamer:
     """ゲーム内部の技名（ATK_5LP, SPA_SYORYU_START …）を公式の技名に直す。
     通常技・投げ・SA は名前の規則で、必殺技は「強さ（L/M/H/EX か技IDの並び）＋実測した発生F」で公式データと照合する。"""
 
-    def __init__(self, internal: dict, fd_char: dict | None, startups: dict):
+    def __init__(self, internal: dict, fd_char: dict | None, startups: dict, known: dict | None = None,
+                 totals: dict | None = None, resources: dict | None = None, action_startups: dict | None = None):
         self.internal = internal
+        self.known = known or {}
+        self.totals = totals or {}        # 技ID → 記録した全体F
+        self.resources = resources or {}  # 技ID → 実測したゲージ消費（"OD" など。"" = 消費なし）
+        self.action_startups = action_startups or {}  # 技ID → その技自身のフレーム数で数えた発生F（派生で出した技も含む）
         self.moves = (fd_char or {}).get("moves", [])
         self.startups = startups
         self._cache: dict = {}
@@ -1598,6 +1722,77 @@ class MoveNamer:
         name = self.internal.get(aid)
         if not name or name.startswith("_"):
             return None, None
+        k = self.known.get(aid)
+        if k and k[0].upper() == name.upper():
+            return k[1], k[1]
+        off, label = self._resolve_by_name(aid, name)
+        if off:
+            mv = next((m for m in self.moves if m["name"] == off), None)
+            if mv is None or not self._contradicts(aid, mv):
+                return off, label
+            # 名前から決めた技と、記録した全体F・ゲージ消費が合わない: その名前は使わない
+            label = self._base_of(off) if mv["cat"] == "S" else re.sub(r"\s*（[^）]*）$", "", off) + f"（{name}）"
+        if aid in self._special:
+            hit = self._by_frames(aid)
+            if hit:
+                return hit, hit
+        return None, label
+
+    @staticmethod
+    def _base_of(official: str) -> str:
+        """「OD 竜巻旋風脚」「【奮迅脚】 竜巻旋風脚」「OD 強 トリグラフ」→ 強さ・状況を外した名前"""
+        s = re.sub(r"^【[^】]*】\s*", "", official)
+        while _STRENGTH_PREFIX.match(s):
+            s = _STRENGTH_PREFIX.sub("", s, count=1)
+        return s
+
+    def _contradicts(self, aid: int, mv: dict) -> bool:
+        """記録した全体F・ゲージ消費が、公式の技 mv と合わない。
+        投げ・SA（演出で全体Fが変わる）、ホールド・溜めの版（溜めた分だけ変わる）は見ない。
+        全体F は、実測の発生Fが公式と合っているときは見ない（発生と内部名が合っていれば、その名前を信じる）。
+        ゲージ消費は、内部名に強さ（L/M/H/EX/OD）が書かれていれば見ない（名前のほうを信じる）。"""
+        if mv["cat"] in ("T", "A") or re.search(r"ホールド|溜め|Lv\d", mv["name"]):
+            return False
+        t, st = self.totals.get(aid), self._startup_of(aid)
+        if st is not None and mv.get("startup") is not None and abs(st - mv["startup"]) > 1:
+            return True
+        if t is not None and mv.get("total") is not None and not mv.get("landing") and abs(t - mv["total"]) > 1 \
+                and (st is None or st != mv.get("startup")):
+            return True
+        r = self.resources.get(aid)
+        toks = {x.upper() for x in (self.internal.get(aid) or "").split("_")}
+        if mv["cat"] == "S" and r in ("", "OD") and not toks & {"L", "M", "H", "EX", "OD"} \
+                and (r == "OD") != (mv.get("resource") == "OD"):
+            return True
+        return False
+
+    def _startup_of(self, aid: int) -> int | None:
+        """何もしていない状態から出して実測した発生F。無ければ、技を出すたびに数えた発生F。"""
+        st = self.startups.get(aid)
+        return st if st is not None else self.action_startups.get(aid)
+
+    def _by_frames(self, aid: int) -> str | None:
+        """必殺技の系統（昇龍拳など）は分かったが強さが決まらない技を、実測した発生F・記録した全体F・ゲージ消費で1つに絞る。
+        同じ系統の公式の技（【奮迅脚】などの状況版も含む）のうち、分かっている値がすべて合うものが1つだけなら、その技。"""
+        fam_label = self._special[aid][1] or ""
+        base = self._base_of(re.sub(r"（[^）]*）$", "", fam_label))
+        st, t, r = self._startup_of(aid), self.totals.get(aid), self.resources.get(aid)
+        if st is None:
+            return None  # 発生Fを実測していなければ決めない（全体Fだけだと、派生技などが偶然同じ値になる）
+        cands = []
+        for m in self.moves:
+            if m["cat"] != "S" or self._base_of(m["name"]) != base:
+                continue
+            if st is not None and m.get("startup") != st:
+                continue
+            if t is not None and m.get("total") is not None and not m.get("landing") and abs(t - m["total"]) > 1:
+                continue
+            if r in ("", "OD") and (r == "OD") != (m.get("resource") == "OD"):
+                continue
+            cands.append(m["name"])
+        return cands[0] if len(cands) == 1 else None
+
+    def _resolve_by_name(self, aid: int, name: str):
         up = name.upper()
         drive = self._resolve_drive(up)
         if drive:

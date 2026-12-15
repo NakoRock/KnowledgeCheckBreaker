@@ -599,6 +599,76 @@ class MoveNameTest(unittest.TestCase):
         self.assertEqual(db.names["10"]["600"], "ATK_5HP")
 
 
+class FrameNamingTest(unittest.TestCase):
+    """記録した全体F・ゲージ消費・その技自身の発生Fで、名前だけでは決まらない技を見分ける（P2 = ケン）。"""
+
+    def ken_sim(self):
+        s = Sim(dist=1.5)
+        atk = s.p[1]
+        s.step(10)
+        # 奮迅脚（680）から【奮迅脚】竜巻旋風脚（1003）: ゲージは使わない。1003 は自身の12F目に攻撃判定（発生13F）
+        atk.update(action_id=680, action_frame=0, end_frame=30, margin_frame=30, act_st=ACT["ATCK"])
+        s.step(8)
+        atk.update(action_id=1003, action_frame=0, end_frame=146, margin_frame=78, act_st=ACT["SPECIAL"])
+        s.step(12)
+        atk["atk_x"] = atk["posX"] - 0.8
+        s.step(3)
+        atk.update(atk_x=None)
+        s.step(70)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(10)
+        # 中波動拳（902）を出したが、1F後に OD 波動拳（906）に変わった: ゲージを使ったのは 906
+        atk.update(action_id=902, action_frame=0, end_frame=110, margin_frame=49, act_st=ACT["SPECIAL"])
+        s.step(1)
+        atk.update(action_id=906, action_frame=0, end_frame=106, margin_frame=40, drive=40000)
+        s.step(50)
+        atk.update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(10)
+        return s
+
+    def test_start_samples(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "sf6punish_test.json")
+            self.ken_sim().save(path)
+            rep = sp.load_replay(path)
+            got = {(a, t, r, st) for c, a, t, r, st in sp._start_samples(rep) if c == "10"}
+            db = sp.LearnedDB(os.path.join(td, "learned.json"))
+            db.add_replay(rep)
+            db.save()
+            again = sp.LearnedDB(os.path.join(td, "learned.json"))
+        self.assertIn(("1003", 78, None, 13), got)   # 奮迅脚から出した: 「ゲージを使っていない」は記録しない
+        self.assertIn(("902", 49, "", None), got)    # 何もしていない状態から出し、ゲージは使っていない
+        self.assertIn(("906", 40, "OD", None), got)
+        self.assertEqual(again.move_totals(10)[1003], 78)
+        self.assertEqual(again.move_totals(10, "s")[1003], 13)
+        self.assertEqual(again.move_resources(10), {680: "", 902: "", 906: "OD"})
+
+    def test_names_from_frames(self):
+        tatsu = {a: "SPA_TATSUMAKI_START" for a in (1000, 1001, 1002, 1003)}
+        st = {1000: 4, 1001: 14, 1002: 16}
+        # 名前の並びだけなら4つ目は OD（これまでの付け方）
+        self.assertEqual(sp.MoveNamer(tatsu, FD["10"], st).official(1003), "OD 竜巻旋風脚")
+        # 全体F 78・発生13F（OD は 9F）→ 【奮迅脚】竜巻旋風脚
+        n = sp.MoveNamer(tatsu, FD["10"], st, None, {1003: 78}, {}, {1003: 13})
+        self.assertEqual(n.official(1003), "【奮迅脚】 竜巻旋風脚")
+        self.assertEqual(n.official(1002), "強 竜巻旋風脚")
+        # 内部名に OD の印が無い昇龍拳: 発生6F（中・OD）＋ ドライブ2本 → OD 昇龍拳
+        dp = {955: "SPA_SYORYU_START", 956: "SPA_SYORYU_START", 957: "SPA_SYORYU_START",
+              958: "SPA_SYORYU_START_FUNJIN", 959: "SPA_SYORYU_START_FUNJIN"}
+        n = sp.MoveNamer(dp, FD["10"], {955: 5, 956: 7, 957: 7, 958: 6}, None, {}, {958: "OD"}, {959: 8})
+        self.assertEqual(n.official(958), "OD 昇龍拳")
+        self.assertEqual(n.official(959), "【奮迅脚】 昇龍拳")
+        # 全体Fが公式と合わない（ため版など）技には、その名前を付けない
+        alex = sp.MoveNamer({608: "ATK_5HP_MAX"}, FD["31"], {608: 23}, None, {608: 22})
+        self.assertIsNone(alex.official(608))
+        self.assertTrue(alex.label(608).endswith("（ATK_5HP_MAX）"))
+        # 内部名に強さが書かれていれば、ゲージ消費だけでは名前を変えない
+        named = {955: "SPA_SYORYU_L", 956: "SPA_SYORYU_M", 957: "SPA_SYORYU_H"}
+        self.assertEqual(sp.MoveNamer(named, FD["10"], {956: 6}).official(955), "弱 昇龍拳")
+        lp = sp.MoveNamer(named, FD["10"], {956: 6}, None, {}, {955: "OD"})
+        self.assertEqual(lp.official(955), "弱 昇龍拳")
+
+
 class EmptyBoxTest(unittest.TestCase):
     """大きさゼロの判定（座標 0.0）を拾うと、投げのリーチが 7 などの異常値になっていた。"""
 
@@ -1651,6 +1721,17 @@ class FollowUpNameTest(unittest.TestCase):
         sp.register_en_names(FD)
         self.assertEqual(sp.move_label(n.label(604)), "Bitter Strikes(2)")
         self.assertEqual(sp.move_label(old.label(642)), "Crouching Heavy Kick (hit 2)")
+
+    def test_known_moves(self):
+        # 確認済みの対応表: 内部名が同じときだけ使う（ケンの OD 昇龍拳は内部名に OD の印がない）
+        internal = {955: "SPA_SYORYU_START", 956: "SPA_SYORYU_START", 957: "SPA_SYORYU_START",
+                    958: "SPA_SYORYU_START_FUNJIN", 959: "SPA_SYORYU_START_FUNJIN"}
+        known = sp.KNOWN_MOVES["10"]
+        ken = sp.MoveNamer(internal, FD["10"], {958: 6}, known)
+        self.assertEqual((ken.official(958), ken.label(958)), ("OD 昇龍拳", "OD 昇龍拳"))
+        self.assertNotEqual(sp.MoveNamer(internal, FD["10"], {958: 6}).official(958), "OD 昇龍拳")   # 表がなければ決められない
+        moved = sp.MoveNamer({958: "SPA_TATSUMAKI_START"}, FD["10"], {}, known)       # 技IDがずれた
+        self.assertNotEqual(moved.official(958), "OD 昇龍拳")
 
     def test_ken_mai_luke(self):
         ken = sp.MoveNamer({670: "ATK_5MK_MK", 671: "ATK_5MK_MK_HK", 677: "ATK_5MP_HP", 682: "ATK_HK_SHIDEN"}, FD["10"], {})
