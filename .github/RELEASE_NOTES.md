@@ -1,3 +1,25 @@
+## What's new in 1.3.2-beta / 1.3.2-beta の変更点
+
+- **0F gaps**: a follow-up that lands on the very first frame you can act (e.g. Ken's crouching MK → M Jinrai Kick) was treated as a true blockstring.
+  It is now a **0F gap**: no normal button can interrupt it, but moves invincible or armored from frame 1 (e.g. Drive Impact) can.
+  This fixes the gaps table, reads (these now count as "continued") and damage causes (hits there were listed as "Guard broken";
+  now "Hit in a gap of a string"). The move after the gap is judged on its own (e.g. a missed punish on M Jinrai Kick).
+- **Drive Impact on reaction**: counts Drive Impact pressed on that first frame (cr.MK → M Jinrai Kick: 15F window), and armor hitstop
+  from a follow-up the opponent continued into no longer makes the impact count as late.
+- **Reaction tiers**: new "Very hard" tier (13F or more; 15F online). Set it with `very_hard` in `reaction_frames`.
+- **English reports**: the remaining untranslated move names are now in English.
+- **License**: added `LICENSE.txt`. Use and personal changes are fine; redistributing the mod (changed or not) or publishing modified versions is not allowed.
+
+- **隙間 0F**: 自分が動ける最初のフレームに当たる連携（ケンの中足 → 中迅雷脚など）を、連続ガードとして扱っていた問題を直しました。
+  これからは **隙間 0F** として出します。通常技では割り込めず、1F 目から無敵・アーマーのある技（インパクトなど）なら割り込めます。
+  連携の隙間の表・読み合い（「続けた」に入ります）・被弾の原因（「ガード中に崩された」→「連携の隙間で被弾」）が正しくなります。
+  隙間の後の技は別の場面として判定します（中迅雷脚の確反の見逃しなど）。
+- **見てからインパクト**: その最初のフレームに押したインパクトも判定するようにしました（中足 → 中迅雷脚は余裕 15F）。
+  相手が派生などで続けた技をアーマーで受けた分のヒットストップを、遅れとして数えないようにしました。
+- **反応の目安**: 「めちゃくちゃ頑張れば」（13F〜。オンラインは 15F〜）を追加しました。`reaction_frames` の `very_hard` で変えられます。
+- **英語のレポート**: 英語になっていなかった技名を英語にしました。
+- **ライセンス**: `LICENSE.txt` を追加しました。使用と個人での改変は自由です。再配布（改変の有無を問わず）と改変版の公開は禁止です。
+
 ## What's new in 1.3.1-beta / 1.3.1-beta の変更点
 
 - **Delete old files**: the report list has "Older than 3 / 5 / 7 / 10 days" buttons. They show how many captures (`reframework/data`), reports and

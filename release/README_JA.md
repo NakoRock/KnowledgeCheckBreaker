@@ -1,4 +1,4 @@
-# Knowledge Check Breaker（SF6 確反見逃しチェッカー）v1.3.1
+# Knowledge Check Breaker（SF6 確反見逃しチェッカー）v1.3.2
 **ナレッジチェックは全部突破。フレームの宿題はもういらない。**
 
 English: see [README.md](README.md).

@@ -1,4 +1,4 @@
-# Knowledge Check Breaker v1.3.1
+# Knowledge Check Breaker v1.3.2
 **Pass every knowledge check — no frame data homework required.**
 A missed-punish and frame-trap finder for Street Fighter 6 replays.
 
