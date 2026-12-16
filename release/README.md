@@ -124,6 +124,7 @@ If moves you never use keep causing "Needs check", untick them (see "Excluding m
 ### Gaps in the opponent's pressure
 The tool measures the **gap**: frames from the end of your blockstun until the opponent's next attack connects.
 With a gap of N frames, any move with startup ≤ N that reaches in time would have interrupted.
+A follow-up that lands on your first free frame (e.g. Ken's cr.MK → M Jinrai Kick) is not a true blockstring; it is shown as a **0F gap**. No normal button can interrupt it — only moves invincible or armored from frame 1 (e.g. Drive Impact).
 
 - **Could interrupt**: you had an interrupt but blocked
 - **Lost the mash**: you pressed a button but were beaten; a faster move would have worked
@@ -183,7 +184,8 @@ On the other hand, slow moves (e.g. Akuma's f+MP) and cancelled or follow-up spe
 | 22F or more | Easy on reaction |
 | 18–21F | Reactable |
 | 15–17F | Hard (if you're waiting for it) |
-| 14F or less | Not on reaction (not listed) |
+| 13–14F | Very hard |
+| 12F or less | Not on reaction (not listed) |
 
 For online matches (Live edition captures) each threshold is 2F stricter for network delay. Both can be changed in `punish_config.json` (`reaction_frames`, `reaction_live_extra`).
 
@@ -192,6 +194,7 @@ For online matches (Live edition captures) each threshold is 2F stricter for net
   - Drive Impact hits 26F after you press it and armors up to 2 hits (3+ hits, or getting hit instead of blocking, means it isn't guaranteed)
   - Armored hits include the ones you actually blocked **and the ones that would have hit you if you had pressed it** (the opponent's hitbox reached your hurtbox)
   - Hits absorbed by armor delay it by their hitstop, estimated from the hitstop of your actual block
+  - A move that lands on the very first frame your blockstun ends (it looks like a true blockstring, e.g. Ken's cr.MK → M Jinrai Kick) counts too: Drive Impact pressed so it comes out on that frame absorbs it
   - Its reach is learned from the impacts that hit in your matches (2.4 until learned; fix it with `impact_reach`)
   - You need at least 1 Drive bar and must not be in Burnout
   - **Moments where Drive Impact would still lose are not listed** (using the damage and notes in the official frame data):
@@ -401,7 +404,7 @@ The following may not be measured, or may be measured incorrectly, and tend to s
 | `turn_min_advantage` | Smallest advantage (frames) shown in the "Taking your turn" table (default 1). Smaller ones stay in the full list |
 | `turn_opponent_startup` | Override the opponent's fastest move startup used for taking your turn (default: from frame data, usually 4) |
 | `mash_max_delay` | Presses within this many frames after blockstun count as mashing while minus (default 6). Also used for "Pressed while minus" on offense |
-| `reaction_frames` | Reaction windows for "Reactable moments" (default `{"easy": 22, "ok": 18, "hard": 15}`). Windows shorter than `hard` are not listed |
+| `reaction_frames` | Reaction windows for "Reactable moments" (default `{"easy": 22, "ok": 18, "hard": 15, "very_hard": 13}`). Windows shorter than `very_hard` are not listed |
 | `reaction_live_extra` | Frames added to those for online matches (Live edition; default 2, for network delay) |
 | `impact_reach` | Drive Impact reach (center-to-center) used for "Drive Impact on reaction". 0 (default) = learned from impacts that hit in your matches (2.4 until learned) |
 | `jump_lead_frames` | How many frames before the scene ▶ jumps to (default 90 = 1.5 s) |

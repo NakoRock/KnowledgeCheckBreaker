@@ -1634,6 +1634,10 @@ class EnglishTest(unittest.TestCase):
         self.assertEqual(ml("6中P"), "6MP")
         self.assertEqual(ml("後ろ投げ"), "Back Throw")
         self.assertEqual(ml("BAS_STD_Loop"), "BAS_STD_Loop")
+        self.assertEqual(ml("迅雷脚"), "Jinrai Kick")                 # 強さを特定できなかった必殺技
+        self.assertEqual(ml("豪波動拳"), "Gou Hadoken")               # 公式名は「弱 豪波動拳(Lv1)」
+        self.assertEqual(ml("金剛灼火"), "Adamant Flame")             # 公式名は「弱 金剛灼火（1段目）」
+        self.assertEqual(ml("しゃがみ強K（ATK_2HK_G）"), "Crouching Heavy Kick (ATK_2HK_G)")
         sp.LANG = "ja"
         self.assertEqual(ml("中 昇龍拳"), "中 昇龍拳")
 
@@ -2719,9 +2723,11 @@ class ReactionTest(unittest.TestCase):
 
     def test_tiers(self):
         t = sp.reaction_tiers({})
-        self.assertEqual(t, {"easy": 22, "ok": 18, "hard": 15})
-        self.assertEqual(sp.reaction_tiers({"reaction_frames": {"ok": 19}}, live=True), {"easy": 24, "ok": 21, "hard": 17})
-        self.assertEqual([sp.reaction_tier(b, t) for b in (None, 14, 15, 18, 22)], ["none", "none", "hard", "ok", "easy"])
+        self.assertEqual(t, {"easy": 22, "ok": 18, "hard": 15, "very_hard": 13})
+        self.assertEqual(sp.reaction_tiers({"reaction_frames": {"ok": 19}}, live=True),
+                         {"easy": 24, "ok": 21, "hard": 17, "very_hard": 15})
+        self.assertEqual([sp.reaction_tier(b, t) for b in (None, 12, 13, 14, 15, 18, 22)],
+                         ["none", "none", "very_hard", "very_hard", "hard", "ok", "easy"])
 
     def test_strike_on_reaction(self):
         s = Sim()
@@ -2838,11 +2844,54 @@ class ReactionTest(unittest.TestCase):
         self.assertEqual([(r.hits_absorbed, r.budget, r.tier) for r in impacts], [(1, 9, "none")])
         self.assertEqual([e.outcome for e in res["sides"][0].events if e.outcome in ("missed", "punished")], [])
 
+    def test_impact_on_first_free_frame(self):
+        """2中K → 中迅雷脚: キャンセルした必殺技が、ガード硬直の切れる最初のフレームに当たる（連続ガードに見えて 0F の隙間）。
+        記録上は一度も動ける状態にならないが、そのフレームに出したインパクトは必殺技をアーマーで受けて、相手の硬直中に当たる。"""
+        scene = zero_gap_scene
+        s, budget = scene(length=70)
+        evs = impacts_of(s)
+        self.assertEqual([(r.budget, r.hits_absorbed, r.tier) for r in evs], [(budget, 1, sp.reaction_tier(budget, sp.reaction_tiers({})))])
+        self.assertEqual(budget, 15)
+        self.assertEqual(sp.reaction_tier(budget, sp.reaction_tiers({}, live=True)), "very_hard")   # オンラインでも出す
+        s, _ = scene(length=30)                     # 相手の硬直が短い → 当たる前に動ける（確定しない）
+        self.assertEqual(impacts_of(s), [])
+
     def test_impact_out_of_reach(self):
         s = Sim(dist=4.0)
         blocked_special(s, length=70)
         res, _ = analyze_sim(s)
         self.assertEqual([r for r in res["sides"][0].reactions if r.kind == "impact"], [])
+
+
+def zero_gap_scene(length=70, lead=0, hit=False):
+    """2中K（600）をガード → 中迅雷脚のような必殺技（700）にキャンセルして、ガード硬直が切れる最初のフレームに当てる
+    （lead=1 なら 1F 早く当てる本当の連続ガード。hit=True ならそのフレームに P1 が食らう）。(Sim, キャンセルから当たるまでのF数)"""
+    s = Sim(dist=1.5)
+    s.p2_names = {**REACT_NAMES, 600: "ATK_2MK"}
+    atk, me = s.p[1], s.p[0]
+    atk["hurt_x"] = atk["posX"] - 0.3
+    s.step(10)
+    atk.update(action_id=600, action_frame=0, end_frame=28, margin_frame=28, act_st=ACT["ATCK"])
+    s.step(6)
+    me.update(blockstun=16, hitstop=9, act_st=ACT["DEF"], action_id=50)
+    atk["hitstop"] = 9
+    s.step(10)                              # ガード硬直が動き出したところでキャンセル（キャンセルから 15F 目に当たる）
+    atk.update(action_id=700, action_frame=0, end_frame=length, margin_frame=length, act_st=ACT["SPECIAL"])
+    while not (me["hitstop"] == 0 and me["blockstun"] == 1 + lead):
+        s.step()
+    start = s.t - (atk["action_frame"] - 1)
+    s.step()                                # このフレームでガード硬直の残りが 1 → 次のフレームから動ける
+    if hit:
+        me.update(blockstun=0, hitstun=20, hitstop=10, act_st=ACT["DAMAGE"], hp=9000, action_id=60)
+    else:
+        me.update(blockstun=20, hitstop=10, act_st=ACT["DEF"], action_id=50)   # …その最初のフレームに必殺技が当たる
+    atk.update(hitstop=10, atk_x=atk["posX"] - 1.0)
+    hit_t = s.t + 1
+    s.step(3)
+    atk["atk_x"] = None
+    s.step(length - atk["action_frame"])
+    recover(s)
+    return s, hit_t - start
 
 
 def impacts_of(s, fd_of=None):
@@ -2876,6 +2925,44 @@ def boxed_special(s, length=40, box=(16, 22), box_x=-1.0):
     s.step(length - 30)
     atk.update(act_st=ACT["FOOTWORK"], action_id=1)
     s.step(30)
+
+
+class ZeroGapTest(unittest.TestCase):
+    """ガード硬直が切れる最初のフレームに次の攻撃が当たる連携（隙間 0F）は、連続ガードとしてまとめずに区切る。"""
+
+    def test_zero_gap_is_split(self):
+        s, _ = zero_gap_scene(length=70)
+        res, page = analyze_sim(s)
+        evs = res["sides"][0].events
+        z = [e for e in evs if e.gap_zero]
+        self.assertEqual(len(z), 1)
+        e = z[0]
+        self.assertEqual((e.outcome, e.gap_frames, e.gap_outcome, e.blocked_action, e.next_action, e.gap_hit),
+                         ("pressure", 0, "trap", 600, 700, False))
+        self.assertIn("0F", e.note)
+        later = [x for x in evs if x.stage_timer > e.stage_timer]
+        self.assertEqual(len(later), 1)                     # 必殺技のガードは別の場面として、確反などを調べる
+        self.assertEqual(later[0].stage_timer, e.gap_contact_st)
+        self.assertEqual(later[0].blocked_action, 700)
+        self.assertNotEqual(later[0].outcome, "pressure")
+
+    def test_true_blockstring_still_merged(self):
+        s, _ = zero_gap_scene(length=70, lead=1)            # 1F 早い = 本当の連続ガード
+        res, _ = analyze_sim(s)
+        evs = res["sides"][0].events
+        self.assertEqual([e.gap_zero for e in evs], [False])
+        self.assertEqual(evs[0].blocked_action, 700)
+
+    def test_hit_in_zero_gap(self):
+        s, _ = zero_gap_scene(length=70, hit=True)
+        res, _ = analyze_sim(s)
+        sr = res["sides"][0]
+        z = [e for e in sr.events if e.gap_zero]
+        self.assertEqual(len(z), 1)
+        self.assertEqual((z[0].gap_frames, z[0].gap_hit, z[0].gap_outcome), (0, True, "trap"))
+        d = [d for d in sr.damage_events if d.linked is z[0]]
+        self.assertEqual([x.cause for x in d], ["gap_hit"])   # 「ガード中に崩された」ではない
+        self.assertIn("0F", sp.damage_advice(d[0]))
 
 
 class ImpactArmorTest(unittest.TestCase):

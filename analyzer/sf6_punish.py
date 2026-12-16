@@ -103,12 +103,18 @@ def register_en_names(framedata: dict | None) -> None:
 
 
 def _base_en(base: str) -> str:
-    """強さの付かない必殺技名（昇龍拳）の英語名（Shoryuken）。"""
+    """強さの付かない必殺技名（昇龍拳）の英語名（Shoryuken）。
+    溜め段階・段目の付く技（弱 豪波動拳(Lv1)、弱 金剛灼火（1段目））は、それも外して比べる。"""
     if base in _EN_MOVES:
         return _EN_MOVES[base]
-    for ja, en in _EN_MOVES.items():
-        if re.sub(r"^(弱|中|強|OD)\s*", "", ja) == base:
-            return re.sub(r"^(L|M|H|OD)\s+", "", en)
+    for strip_lv in (False, True):
+        for ja, en in _EN_MOVES.items():
+            j = re.sub(r"^(弱|中|強|OD)\s*", "", ja)
+            e = re.sub(r"^(L|M|H|OD)\s+", "", en)
+            if strip_lv:
+                j, e = re.sub(r"\s*(\(Lv\d\)|（\d段目）)$", "", j), re.sub(r"\s*\((Lv)?\d\)$", "", e)
+            if j == base:
+                return e
     return base
 
 
@@ -151,7 +157,10 @@ def move_label(name):
     m = re.match(r"^(.+)（(弱|中|強|OD)）$", name)
     if m:
         return f"{_base_en(m.group(1))} ({_STRENGTH_EN[m.group(2)]})"
-    return name
+    m = re.match(r"^(.+)（([A-Za-z0-9_]+)）$", name)  # 公式名＋内部名（しゃがみ強K（ATK_2HK_G））
+    if m:
+        return f"{move_label(m.group(1))} ({m.group(2)})"
+    return _base_en(name)  # 強さを特定できなかった必殺技（迅雷脚・豪波動拳）
 
 
 def opt_label(o) -> str:
@@ -462,6 +471,7 @@ class BlockEvent:
     next_action: int | None = None    # 隙間の後に当たった相手の技
     next_move_name: str | None = None
     gap_link: bool = False            # 相手が一度動ける状態に戻ってから技を出し直した隙間（キャンセルではない）
+    gap_zero: bool = False            # ガード硬直が明けた最初のフレームに次の攻撃が当たった（隙間 0F。連続ガードではない）
     via_actions: list = field(default_factory=list)  # 割り込み: キャンセルしてから当てられるまでに相手が出した行動（next_action の前）
     via_move_names: list = field(default_factory=list)
     # 打ち返し（相手の連携が不利で終わったあと、自分の番で技を出して攻めを取り返せたか）
@@ -832,7 +842,7 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
     i = 1
     while i < n:
         d_prev, d_cur = frames[i - 1].p[defender], frames[i].p[defender]
-        if not (_gt0(d_cur.get("blockstun")) and not _gt0(d_prev.get("blockstun"))):
+        if not (_gt0(d_cur.get("blockstun")) and (not _gt0(d_prev.get("blockstun")) or _zero_gap_block(frames, i, defender))):
             i += 1
             continue
         start = i
@@ -843,11 +853,16 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
         blocked_action = frames[start].p[atk].get("action_id")  # 最後にガードさせられた技
         blocked_at = start
         hit_in_string = False
+        zero_gap = False
         while j < n and (_gt0(frames[j].p[defender].get("blockstun")) or _gt0(frames[j].p[defender].get("hitstop"))):
             if j > start:
                 pd, cd = frames[j - 1].p[defender], frames[j].p[defender]
                 if _got_hit(rep, pd, cd):
                     hit_in_string = True
+                    break
+                if _zero_gap_block(frames, j, defender):
+                    # ガード硬直が明けた最初のフレームに次の攻撃をガードした（隙間 0F）: 連続ガードではないので、ここで区切る
+                    zero_gap = True
                     break
                 if (cd.get("blockstun") or 0) > (pd.get("blockstun") or 0):
                     blocked_action = frames[j].p[atk].get("action_id")
@@ -884,8 +899,25 @@ def find_block_events(rep: Replay, frames: list, defender: int, cfg: dict) -> li
             ev.note = L("相手の連携が継続（確反ではない）", "Opponent continued pressure (not a punish)")
             ev.defender_did = _summarize_actions(rep, frames[def_free:def_free + 1], defender)
             _measure_gap(rep, frames, ev, def_free, def_free, defender)
+            if _first_free_frame(frames, def_free, defender):
+                ev.gap_zero = True
+                ev.attacker_action = blocked_action
+                # 硬直が明けたそのフレームに技を出して潰された（カウンターを受けた）。記録ではもう被弾しているので、カウンターで見分ける
+                ev.gap_pressed = ev.gap_pressed or any(_gt0(fr.p[defender].get("counter_fw")) for fr in frames[def_free:def_free + 3])
+                ev.gap_pressed_any = ev.gap_pressed_any or ev.gap_pressed
             events.append(ev)
             i = def_free
+            continue
+
+        if zero_gap:
+            ev.outcome = "pressure"
+            ev.gap_zero = True
+            ev.note = L("相手の連携が継続（確反ではない）", "Opponent continued pressure (not a punish)")
+            ev.attacker_action = blocked_action
+            ev.defender_did = _summarize_actions(rep, frames[def_free:def_free + 1], defender)
+            _measure_gap(rep, frames, ev, def_free, def_free, defender)
+            events.append(ev)
+            i = def_free   # このフレームからのガードは、次のイベントとして調べる
             continue
 
         # 攻撃側が空中なら対象外（めくり・飛び込みなど）
@@ -2184,7 +2216,7 @@ GAP_JA = {
 
 def judge_gap(ev: BlockEvent, options: list) -> None:
     """相手の連携の隙間に割り込めたか。隙間 c F に対し、発生 s の技は s + k <= c のフレームで当たれば先に当たる。"""
-    if not ev.gap_frames or not (ev.outcome == "pressure" or ev.gap_link):
+    if (not ev.gap_frames and not ev.gap_zero) or not (ev.outcome == "pressure" or ev.gap_link):
         return
     if ev.gap_link and ev.outcome in ("missed", "unverified", "punished"):
         return  # 確反の見逃し・要確認として既に出しているので、隙間としては重ねて出さない
@@ -2229,6 +2261,11 @@ def judge_gap(ev: BlockEvent, options: list) -> None:
         ev.note = L("ゲージが足りれば割り込めた", "Could interrupt with enough meter")
     elif fast:
         ev.note = L("間に合う技はあるが届かない", "Fast enough moves don't reach")
+    elif ev.gap_zero:
+        ev.note = L("隙間 0F（硬直が明けた最初のフレームに当たる）。割り込めるのは 1F 目から無敵・アーマーのある技（インパクトなど）だけ",
+                    "0F gap (lands on your first free frame). Only moves invincible or armored from frame 1 (e.g. Drive Impact) can interrupt")
+        if ev.gap_outcome == "trap_crushed":
+            ev.note += L("。通常技は潰される", ". A normal button gets caught")
     else:
         ev.note = L("間に合う技なし（ガードが正解）", "No move is fast enough (blocking is correct)") if ev.gap_outcome == "trap" \
             else L("間に合う技なし（暴れずにガードが正解）", "No move is fast enough (should have blocked)")
@@ -2596,7 +2633,7 @@ def find_reads(events: list, internal: dict, fd_of, options: list, known: dict |
             e.read_to_names = [name_of(e, e.next_action)]
             e.read_note = e.note
             continue
-        if e.outcome != "pressure" or e.gap_link or not e.gap_frames or e.gap_outcome not in ("trap", "trap_crushed") \
+        if e.outcome != "pressure" or e.gap_link or (not e.gap_frames and not e.gap_zero) or e.gap_outcome not in ("trap", "trap_crushed") \
                 or e.blocked_action is None or e.next_action is None or e.gap_thrown:
             continue  # コマンド投げへのキャンセルは、打ち返しかガードかの読み合いではない（ジャンプ・バックステップで避けるもの）
         kind = _read_kind(e.blocked_action, e.next_action, internal, fd_of)
@@ -2744,7 +2781,7 @@ def read_tendency(g: dict) -> str:
 #   - impact: 相手の必殺技（キャンセル・派生を含む）を見てからドライブインパクトを押して、確定した
 # ---------------------------------------------------------------------------
 
-REACTION_FRAMES = {"easy": 22, "ok": 18, "hard": 15}   # 余裕F がこれ以上なら 見てから余裕 / 見てから間に合う / 頑張れば
+REACTION_FRAMES = {"easy": 22, "ok": 18, "hard": 15, "very_hard": 13}   # 余裕F がこれ以上なら 見てから余裕 / 見てから間に合う / 頑張れば / めちゃくちゃ頑張れば
 REACTION_LIVE_EXTRA = 2       # オンライン対戦中の記録は、通信の遅れの分だけ境目を厳しくする
 IMPACT_STARTUP = 26           # ドライブインパクトの発生（自分のフレームで数えて。アーマーで受けたヒットストップの分は遅れる）
 IMPACT_ARMOR_HITS = 2         # アーマーで受けられる攻撃の数
@@ -2752,8 +2789,10 @@ IMPACT_REACH = 2.4            # インパクトのリーチ（実測が無いと
 IMPACT_COST = 10000
 REACT_SCAN_FRAMES = 60        # 相手の技が始まってから何F先まで、インパクトを押すフレームを探すか
 FREE_ACT_ST = {"FOOTWORK", "SIT", "SITD", "STAND", "STAND_TURN", "SIT_TURN", "WALK", "DUCK_WALK", "DEF", "NONE"}
-REACT_TIER_JA = {"easy": "見てから余裕", "ok": "見てから間に合う", "hard": "頑張れば（待っていれば）", "none": "見てからは無理"}
-REACT_TIER_EN = {"easy": "Easy on reaction", "ok": "Reactable", "hard": "Hard (if you're waiting for it)", "none": "Not on reaction"}
+REACT_TIER_JA = {"easy": "見てから余裕", "ok": "見てから間に合う", "hard": "頑張れば（待っていれば）",
+                 "very_hard": "めちゃくちゃ頑張れば", "none": "見てからは無理"}
+REACT_TIER_EN = {"easy": "Easy on reaction", "ok": "Reactable", "hard": "Hard (if you're waiting for it)",
+                 "very_hard": "Very hard", "none": "Not on reaction"}
 
 
 @dataclass
@@ -2791,7 +2830,7 @@ def reaction_tiers(cfg: dict, live: bool = False) -> dict:
 def reaction_tier(budget: int | None, tiers: dict) -> str:
     if budget is None:
         return "none"
-    for k in ("easy", "ok", "hard"):
+    for k in ("easy", "ok", "hard", "very_hard"):
         if budget >= tiers[k]:
             return k
     return "none"
@@ -2809,6 +2848,22 @@ def _free(rep: Replay, p: dict) -> bool:
         return False
     st = _act_name(rep, p)
     return st is None or st in FREE_ACT_ST
+
+
+def _zero_gap_block(frames: list, k: int, side: int) -> bool:
+    """frames[k] で、ガード硬直が明けた最初のフレームに次の攻撃をガードした（ガード硬直の残り 1 → 新しいガード硬直）。"""
+    return _first_free_frame(frames, k, side) and \
+        (frames[k].p[side].get("blockstun") or 0) > (frames[k - 1].p[side].get("blockstun") or 0)
+
+
+def _first_free_frame(frames: list, k: int, side: int) -> bool:
+    """frames[k] が side のガード硬直が切れる最初のフレームか（1つ前のフレームでガード硬直の残りが 1）。
+    記録はフレームの終わりの状態なので、このフレームに相手の次の攻撃が当たると、ガード硬直がそのまま続いているように見える
+    （連続ガードに見えて、実際は 0F の隙間。1F 目からアーマー・無敵のある技なら、このフレームに出せば割り込める）。"""
+    if k < 1:
+        return False
+    p = frames[k - 1].p[side]
+    return (p.get("blockstun") or 0) == 1 and not _gt0(p.get("hitstop")) and (p.get("posY") or 0) <= 0.05
 
 
 def _contact(rep: Replay, prev: dict, cur: dict) -> str | None:
@@ -2932,7 +2987,7 @@ def _option_ready(o: "PunishOption", p: dict) -> bool:
 
 
 def find_strike_reactions(rep: Replay, frames: list, me: int, options: list, tiers: dict, startup_of=None) -> list:
-    """相手の技の始まりを見てから自分の技を押して、相手の技より先に当てられた場面（余裕F が tiers["hard"] 未満のものも返す）。
+    """相手の技の始まりを見てから自分の技を押して、相手の技より先に当てられた場面（余裕F が tiers["very_hard"] 未満のものも返す）。
     startup_of(aid) = 相手の技の発生（相手の技が出る前に自分が当てて、実際の発生が分からないとき用）。"""
     opp = 1 - me
     opts = [o for o in options if o.startup and o.startup > 0 and o.resource not in ("DI",)]
@@ -3003,7 +3058,7 @@ def find_strike_reactions(rep: Replay, frames: list, me: int, options: list, tie
         best, best_budget = None, None
         if found:
             # 同じ段階（見てから余裕・間に合う…）の中では、ゲージ不要の通常技を優先して表示する
-            rank = {"easy": 0, "ok": 1, "hard": 2, "none": 3}
+            rank = {"easy": 0, "ok": 1, "hard": 2, "very_hard": 3, "none": 4}
             prio = {"N": 0, "T": 1, "U": 2, "S": 3, "A": 4, "": 2}
             best, best_budget = min(found, key=lambda ob: (rank[reaction_tier(ob[1], tiers)], ob[0].resource is not None,
                                                            prio.get(ob[0].category, 2), -ob[1]))
@@ -3077,6 +3132,8 @@ def find_impact_reactions(rep: Replay, frames: list, me: int, reach: float, tier
     実際の記録で自分がガードしていたときのヒットストップを、アーマーで受けたときのものとして使う）。
     アーマーで受ける攻撃は、実際にガードした攻撃に加えて、押していたら当たっていた攻撃（相手の攻撃判定が自分のやられ判定まで
     届いているフレーム）も数える（その分のヒットストップは相手も止まるので、どちらの動きも遅れない）。
+    ガード硬直が切れる最初のフレームに相手の攻撃が当たった場面（_first_free_frame）も、そのフレームにインパクトを出せたとする
+    （その攻撃はアーマーで受ける）。
     確定 = 当たるフレームで相手がまだ技を出し終えていない（その技をそのまま出し終えた場合でも）・空中でない・届く・
     受ける攻撃がアーマーで受けられる数以内で、どれもガード（被弾ではない）。さらに fd_of(aid)（相手の技の公式データ）があれば、
     受ける攻撃にアーマーブレイク属性が無い・受けたダメージ（白ダメージ）で体力が無くならない・当たるときに相手の技にアーマーが無い。
@@ -3085,10 +3142,25 @@ def find_impact_reactions(rep: Replay, frames: list, me: int, reach: float, tier
     if not rep.act_st_names:
         return []
     names = _move_names(rep, me)
+    onames = _move_names(rep, opp)
     fd = fd_of or (lambda aid: None)
     out = []
     n = len(frames)
     busy_until = -1
+
+    def continued_at(j):   # 相手が frames[j] で、それまでの技の続きではない技（派生・キャンセル・次の技）を出したか
+        prev, cur = frames[j - 1].p[opp], frames[j].p[opp]
+        if _act_name(rep, cur) not in ("ATCK", "SPECIAL", "SUPER"):
+            return False   # 技を出し終えた・食らった（続けたのではない）
+        if cur.get("action_id") == prev.get("action_id"):
+            return _restarted(prev, cur)
+        a, b = onames.get(prev.get("action_id")), onames.get(cur.get("action_id"))
+        if a and b and _same_move_phase(a, b):
+            return False
+        mf, af, cm = prev.get("margin_frame"), prev.get("action_frame"), cur.get("margin_frame")
+        if mf and af is not None and cm and cm <= mf - af + 2:
+            return False   # 前の技の残りの長さのまま切り替わった（豪波動拳の Full → Half のような、同じ技の続き）
+        return True
     for s_idx, cancel in _move_starts(rep, frames, opp, {"SPECIAL"}):
         s_st = frames[s_idx].stage_timer
         if s_st <= busy_until:
@@ -3103,14 +3175,24 @@ def find_impact_reactions(rep: Replay, frames: list, me: int, reach: float, tier
                 break   # 相手の連携が終わった（このあとの技は別の場面）
             if k > s_idx and _new_move_at(rep, frames, k, opp):
                 break   # 相手は技を出し終えてから次の技を出した（続けて撃った2発目の飛び道具などは別の場面）
-            if not _free(rep, pk) or pk.get("burnout") or (pk.get("drive") or 0) < IMPACT_COST:
+            first = not _free(rep, pk) and _first_free_frame(frames, k, me)
+            if not (first or _free(rep, pk)):
+                continue
+            pr = frames[k - 1].p[me] if first else pk
+            if pr.get("burnout") or (pr.get("drive") or 0) < IMPACT_COST:
                 continue
             tw = _toward(frames, k, me)
             # インパクトが当たるフレーム（自分がヒットストップ中のフレームは進まない）
             left, a_idx, bad = IMPACT_STARTUP - 1, None, False
             absorbed = []        # アーマーで受ける相手の攻撃（その時の相手の action_id）
             touching = False     # 1つ前のフレームで相手の攻撃判定が届いていたか
+            if first and _gt0(pk.get("hitstop")) and not _gt0(pr.get("hitstop")):
+                absorbed.append(frames[k].p[opp].get("action_id"))   # 硬直が切れた最初のフレームに当たった攻撃
+                touching = True
+            lag = 0              # 相手が続けた技（派生など）をアーマーで受けた分のヒットストップ（止めていたら無い遅れ。相手も止まっている）
+            cont = False         # 相手は技 k のあと、別の技を続けた
             for j in range(k + 1, n):
+                cont = cont or continued_at(j)
                 c = _contact(rep, frames[j - 1].p[me], frames[j].p[me])
                 if c == "hit":
                     bad = True
@@ -3121,6 +3203,8 @@ def find_impact_reactions(rep: Replay, frames: list, me: int, reach: float, tier
                 touching = reach_now or c == "block"
                 if not _gt0(frames[j].p[me].get("hitstop")):
                     left -= 1
+                elif cont and _gt0(frames[j].p[opp].get("hitstop")):
+                    lag += 1   # 続けた技が直接当たって両者が止まった分（飛び道具は撃った側が止まらないので、本当の遅れ）
                 if left <= 0:
                     a_idx = j
                     break
@@ -3129,8 +3213,12 @@ def find_impact_reactions(rep: Replay, frames: list, me: int, reach: float, tier
             po = frames[a_idx].p[opp]
             if (po.get("posY") or 0) > 0.05:
                 continue
-            if frames[a_idx].stage_timer >= _move_end(rep, frames, k, opp):
+            # 相手がその技で止めていたら: 続けた技を受けた分の遅れが無く、その技の硬直中に当たるか
+            if frames[a_idx].stage_timer - lag >= _move_end(rep, frames, k, opp):
                 continue   # 相手はインパクトが当たる前に動ける（ガードできる）
+            # 実際に続けた場合: インパクトが当たるときも、相手は続けた技を出している（動けない）か
+            if lag and _act_name(rep, po) not in ("SPECIAL", "ATCK", "SUPER"):
+                continue
             if _act_name(rep, frames[k].p[opp]) not in ("SPECIAL", "ATCK", "SUPER"):
                 continue
             h, x0 = po.get("hurt_x"), pk.get("posX")
@@ -3144,12 +3232,12 @@ def find_impact_reactions(rep: Replay, frames: list, me: int, reach: float, tier
                 continue   # アーマーで受けた（白）ダメージで体力が無くなる
             if _armor_active(fd(po.get("action_id")), int(po.get("action_frame") or 0) + 1):
                 continue   # 相手の技のアーマーでインパクトを受けられる
-            feasible.append((k, a_idx, len(absorbed)))
+            feasible.append((k, a_idx, len(absorbed), first and bool(absorbed)))
         if not feasible:
             continue
-        k, a_idx, hits = max(feasible, key=lambda t: frames[t[0]].stage_timer)
-        aimed = any(frames[j].p[opp].get("shot_x") is not None or _contact(rep, frames[j - 1].p[me], frames[j].p[me])
-                    for j in range(s_idx + 1, a_idx + 1))
+        k, a_idx, hits, first_hit = max(feasible, key=lambda t: frames[t[0]].stage_timer)
+        aimed = first_hit or any(frames[j].p[opp].get("shot_x") is not None or _contact(rep, frames[j - 1].p[me], frames[j].p[me])
+                                 for j in range(s_idx + 1, a_idx + 1))
         if not aimed:
             continue   # 当たらなかった必殺技（空振りへの差し返しは別の話）
         budget = frames[k].stage_timer - s_st
@@ -3493,6 +3581,9 @@ def damage_advice(d: DamageEvent) -> str:
     if c == "slow_followup":
         return "出し直しが遅い・届かない。間合いと出すタイミングを見直す" if ja else "Your follow-up was late or out of range"
     if c in ("gap_crushed", "gap_hit"):
+        if getattr(ev, "gap_zero", False):
+            return "隙間 0F（硬直が明けた最初のフレームに当たる）。ガードし続けるか、インパクトなど 1F 目から無敵・アーマーのある技で割り込む" if ja \
+                else "0F gap (lands on your first free frame). Keep blocking, or interrupt with a move invincible/armored from frame 1 (e.g. Drive Impact)"
         if c == "gap_hit" and ev.gap_outcome in ("trap", "delayed"):
             return ""  # 暴れずに崩された（投げ・中段など）。ガードしていても防げない
         if ev.gap_outcome in ("trap", "trap_crushed"):
@@ -4392,19 +4483,21 @@ def _react_section(sr, tiers: dict, live: bool = False) -> str:
     out = [L("<h3>見てから反応できた場面</h3>", "<h3>Reactable moments</h3>"),
            L(f"<p class=meta>相手の技（キャンセル・派生を含む）が始まってから、何F 以内にボタンを押せば間に合ったか（余裕F）。"
              f"人の反応はゲーム内のフレームで数えて 15〜20F 前後です（画面・入力の遅れを含む）。"
-             f"余裕 {tiers['easy']}F 以上 = 見てから余裕、{tiers['ok']}F 以上 = 見てから間に合う、{tiers['hard']}F 以上 = 頑張れば（待っていれば）。"
+             f"余裕 {tiers['easy']}F 以上 = 見てから余裕、{tiers['ok']}F 以上 = 見てから間に合う、{tiers['hard']}F 以上 = 頑張れば（待っていれば）、{tiers['very_hard']}F 以上 = めちゃくちゃ頑張れば。"
              f"それより短い場面は出しません（punish_config.json の reaction_frames で変更）。"
              + (f"オンライン対戦の記録なので、通信の遅れの分を足しています（reaction_live_extra）。" if live else "") +
              f"インパクトは発生 {IMPACT_STARTUP}F・アーマーで {IMPACT_ARMOR_HITS} 発まで受けられるとして、相手がその技を出し終える前に当たり、届く場面です"
              f"（アーマーで受けたときのヒットストップは、実際にガードしたときのものを使った見積もりです。相手がさらにキャンセルして逃げる場合や、アーマーを割る技は考えていません）。"
+             f"ガード硬直が切れる最初のフレームに相手の技が当たる場面（連続ガードに見えて 0F の隙間がある）も、そのフレームに出したインパクトで受け止められるとして数えます。"
              f"確反がある場面は、インパクトの表には出しません。</p>",
              f"<p class=meta>How many frames after the opponent's move (including cancels and follow-ups) started you could still press a button in time (the window). "
              f"Human reaction is roughly 15–20 game frames (including display and input lag). "
-             f"Window ≥ {tiers['easy']}F = easy on reaction, ≥ {tiers['ok']}F = reactable, ≥ {tiers['hard']}F = hard (if you're waiting for it). "
+             f"Window ≥ {tiers['easy']}F = easy on reaction, ≥ {tiers['ok']}F = reactable, ≥ {tiers['hard']}F = hard (if you're waiting for it), ≥ {tiers['very_hard']}F = very hard. "
              f"Shorter windows are not listed (change with reaction_frames in punish_config.json). "
              + ("Online match: frames for network delay are added (reaction_live_extra). " if live else "") +
              f"Drive Impact assumes {IMPACT_STARTUP}F startup and armor for up to {IMPACT_ARMOR_HITS} hits; listed when it would hit before the opponent finishes the move and reaches "
              f"(armor hitstop is estimated from the hitstop of your actual block; further cancels to escape and armor-breaking moves are not considered). "
+             f"A move that lands on the very first frame your blockstun ends (it looks like a true blockstring but has a 0F gap) counts too: Drive Impact on that frame absorbs it. "
              f"Moments with a regular punish are not listed for Drive Impact.</p>")]
     strikes = [r for r in rows if r.kind == "strike"]
     impacts = [r for r in rows if r.kind == "impact"]
