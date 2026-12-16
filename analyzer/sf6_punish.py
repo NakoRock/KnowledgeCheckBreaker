@@ -26,7 +26,7 @@ import webbrowser
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "1.3.2"
+__version__ = "1.3.3"
 APP_NAME = "Knowledge Check Breaker"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "punish_config.json")
@@ -3295,7 +3295,10 @@ class DamageEvent:
     attacker_move_name: str | None = None
     attacker_internal: str | None = None
     damage: int | None = None   # そのコンボで受けたダメージ
-    counter: bool = False       # カウンター（パニッシュカウンターを含む）
+    counter: bool = False       # パニッシュカウンター（記録の counter_fw。技の硬直中に食らった）
+    reversal_move: str | None = None  # パナし: 硬直を狩られた無敵技・当て身（公式データの技名）
+    tech_from: str | None = None      # 投げ抜けの空振り: guard（ガード明け）/ wakeup（起き上がり）
+    tech_delay: int | None = None     # 動けるようになってから投げを出すまで遅らせた F（0 = リバーサル）
     state: str = ""             # 被弾する直前の自分の行動状態（act_st）
     my_action: int | None = None
     my_move_name: str | None = None
@@ -3322,6 +3325,9 @@ DAMAGE_CAUSE_JA = {
     "punished": "確反を取られた", "interrupted": "連携に割り込まれた", "minus_press": "不利で技を振った",
     "slow_followup": "出し直しが間に合わなかった", "gap_crushed": "連携の隙間で暴れて潰された", "gap_hit": "連携の隙間で被弾",
     "mash_crushed": "不利で暴れて潰された", "turn_lost": "打ち返しで負けた",
+    "reversal_punished": "パナし行動を狩られた",
+    # 投げ抜け（ガード明け・起き上がりの投げ）を空振りして狩られた。遅らせた F で分ける
+    "tech": "投げ抜け", "tech_slight_delay": "微遅らせ投げ抜け", "tech_delay": "遅らせグラップ",
     # 被弾したときの状態から分けたもの
     "throw": "投げられた", "di": "ドライブインパクトを食らった", "wakeup": "起き攻めを食らった", "air": "空中で落とされた",
     "jump_in": "ジャンプ攻撃を食らった（対空できず）",
@@ -3334,6 +3340,8 @@ DAMAGE_CAUSE_EN = {
     "punished": "Got punished", "interrupted": "String interrupted", "minus_press": "Pressed while minus",
     "slow_followup": "Follow-up too slow", "gap_crushed": "Mashed in a gap and got beaten", "gap_hit": "Hit in a gap of a string",
     "mash_crushed": "Mashed while minus and got beaten", "turn_lost": "Lost while taking your turn",
+    "reversal_punished": "Reversal punished",
+    "tech": "Throw tech (whiffed)", "tech_slight_delay": "Slightly delayed tech (whiffed)", "tech_delay": "Delayed tech (whiffed)",
     "throw": "Thrown", "di": "Hit by Drive Impact", "wakeup": "Hit on wake-up", "air": "Hit in the air",
     "jump_in": "Hit by a jump-in (no anti-air)",
     "trade": "Trade", "beaten": "Beaten during startup", "out_ranged": "Your move lost",
@@ -3383,11 +3391,104 @@ def _my_action_phase(frames: list, k: int, side: int):
     return ("active" if now else "recovery"), (not contact)
 
 
-def find_damage_events(rep: Replay, frames: list, victim: int) -> list:
-    """victim が相手の攻撃を食らい始めた場面（コンボの始まり・投げ）。コンボ中の2発目以降・ダウン中の追い打ちは数えない。"""
+def _move_chain(rep: Replay, frames: list, k: int, side: int, limit: int = 180) -> tuple:
+    """frames[k - 1] で side が出していた技の action_id を、新しい順に（同じ技の続き: 昇龍拳の START → END・着地 などをさかのぼる）。
+    キャンセルで出した別の技・動ける状態・同じ技の出し直しまで来たら止める。(action_id の一覧, 技を出し始めたフレームの番号)"""
+    names = _move_names(rep, side)
+    j = k - 1
+    cur = frames[j].p[side].get("action_id")
+    out = [cur]
+    while j > 0 and k - 1 - j < limit:
+        prev, now = frames[j - 1].p[side], frames[j].p[side]
+        pa = prev.get("action_id")
+        if pa == cur:
+            if _restarted(prev, now):
+                break
+            j -= 1
+            continue
+        if (_act_name(rep, prev) or "") not in LEARN_BUSY:
+            break
+        a, b = names.get(pa), names.get(cur)
+        if not (a and b and _same_move_phase(a, b)):
+            break
+        cur = pa
+        out.append(cur)
+        j -= 1
+    return out, j
+
+
+def _move_family(internal: str) -> str:
+    """内部名の系統（先頭の2つ。SPA_SYORYU_START・SPA_SYORYU_H_START・SPA_SYORYU_END → SPA_SYORYU）。"""
+    return "_".join(str(internal or "").upper().split("_")[:2])
+
+
+def _is_reversal_move(m: dict | None) -> bool:
+    """パナす技か: 当て身、または足元無敵（low）・種類不明（other）以外の無敵（完全・対空・打撃・投げ・飛び道具）がある。"""
+    if not m:
+        return False
+    return bool(m.get("counter")) or any(k not in ("low", "other") for k in (m.get("invuln") or []))
+
+
+def _invuln_families(internal: dict, namer, fd_moves: dict) -> dict:
+    """系統 → 技名（強さを除く）。公式データの技名が分かった技（同じ技の続きは除く）が、どれも無敵・当て身の系統だけ。
+    技名を特定できなかった動作（記録によって技の対応が取れないことがある）を、系統で補うのに使う。"""
+    seen: dict = {}
+    for aid, nm in internal.items():
+        if not nm or any(t in _PHASE_TOKENS for t in str(nm).upper().split("_")):
+            continue
+        try:
+            m = fd_moves.get(namer.official(aid) or "")
+        except (TypeError, ValueError):
+            m = None
+        if not m:
+            continue
+        fam = _move_family(nm)
+        inv = _is_reversal_move(m)
+        base = re.sub(r"^(弱|中|強|OD)\s*", "", m["name"])
+        ok, name = seen.get(fam, (True, base))
+        seen[fam] = (ok and inv, name)
+    return {f: name for f, (ok, name) in seen.items() if ok}
+
+
+TECH_MAX_DELAY = 15        # ガード明け・起き上がりからこれより遅く出した投げは、投げ抜けではなく普通の投げとみなす
+TECH_SLIGHT_DELAY = 5      # 1F 以上これ未満は「微遅らせ投げ抜け」、これ以上は「遅らせグラップ」
+_TECH_IDLE_ACT_ST = {"STAND", "SIT", "SITD", "WALK", "DUCK_WALK", "FOOTWORK", "NIJI", "STAND_TURN", "SIT_TURN", "DEF"}
+TECH_CAUSES = {0: "tech", 1: "tech_slight_delay", 2: "tech_delay"}
+KEEP_CAUSES = {"reversal_punished", "tech", "tech_slight_delay", "tech_delay"}   # 既存の判定と同じ場面でも分けて数える
+
+
+def _throw_tech_attempt(rep: Replay, frames: list, k: int, side: int, names: dict):
+    """frames[k - 1] で side が出していた通常投げ（NGS）が投げ抜け（ガード明け・起き上がりの投げ）か。
+    (ガード明け guard / 起き上がり wakeup, 動けるようになってから遅らせた F) か None。
+    記録はフレームの終わりの状態なので、ガード硬直・起き上がりの最後のフレームの次から投げが始まれば 0F（リバーサル）。"""
+    aid = frames[k - 1].p[side].get("action_id")
+    if str(names.get(aid, "")).upper() != "NGS":
+        return None
+    s0 = k - 1
+    while s0 > 0 and frames[s0 - 1].p[side].get("action_id") == aid and not _restarted(frames[s0 - 1].p[side], frames[s0].p[side]):
+        s0 -= 1
+    for j in range(s0 - 1, max(-1, s0 - TECH_MAX_DELAY - 2), -1):
+        p = frames[j].p[side]
+        if _gt0(p.get("blockstun")):
+            return "guard", s0 - j - 1
+        st = _act_name(rep, p) or ""
+        if st in _WAKEUP_ACT_ST:
+            return "wakeup", s0 - j - 1
+        if st not in _TECH_IDLE_ACT_ST:
+            return None   # 間に別の行動（技・ダッシュ・被弾など）を挟んだ
+    return None
+
+
+def find_damage_events(rep: Replay, frames: list, victim: int, reversal_of=None) -> list:
+    """victim が相手の攻撃を食らい始めた場面（コンボの始まり・投げ）。コンボ中の2発目以降・ダウン中の追い打ちは数えない。
+    reversal_of(action_id の一覧) = 無敵技・当て身ならその技名（無ければ None）。渡すと、その技の硬直に
+    パニッシュカウンターを食らった被弾を「パナし行動を狩られた」（reversal_punished）にする。
+    ガード明け・起き上がりに出した投げ（投げ抜け）が空振りした後の被弾は、遅らせた F で
+    投げ抜け（0F）・微遅らせ投げ抜け（1〜4F）・遅らせグラップ（5F〜）にする。"""
     atk = 1 - victim
     out = []
     names = _move_names(rep, atk)
+    my_names = _move_names(rep, victim)
     edge = max((abs(f.p[s].get("posX") or 0) for f in frames for s in (0, 1)), default=0.0)
     for k in range(1, len(frames)):
         pv, cu = frames[k - 1].p, frames[k].p
@@ -3483,6 +3584,24 @@ def find_damage_events(rep: Replay, frames: list, victim: int) -> list:
         else:
             ev.cause = "neutral"
         ev.base_cause = ev.cause
+        tech = _throw_tech_attempt(rep, frames, k, victim, my_names) if ev.cause != "trade" else None
+        if tech and ev.my_phase in ("active", "recovery") and ev.my_whiffed:
+            # 投げ抜けの投げが空振りして（投げ判定が出たが掴めなかった）、その間・硬直に食らった
+            ev.tech_from, ev.tech_delay = tech
+            ev.cause = TECH_CAUSES[0 if ev.tech_delay == 0 else 1 if ev.tech_delay < TECH_SLIGHT_DELAY else 2]
+        elif reversal_of is not None and ev.counter and ev.cause != "trade":   # 相打ちは技が当たっている（狩られたのではない）
+            # 無敵技・当て身をガードされた・空振りした硬直に、パニッシュカウンターを食らった（パナしを狩られた）
+            chain, s0 = _move_chain(rep, frames, k, victim)
+            rv = reversal_of(chain)
+            if rv:
+                ev.reversal_move = rv
+                ev.cause = "reversal_punished"
+                if ev.my_action is None:
+                    ev.my_action = chain[0]
+                # その技が相手に当たった・ガードされたか（どちらも無ければ空振り）
+                ev.my_whiffed = not any(
+                    (_gt0(frames[i].p[atk].get("blockstun")) and not _gt0(frames[i - 1].p[atk].get("blockstun")))
+                    or _got_hit(rep, frames[i - 1].p[atk], frames[i].p[atk]) for i in range(max(1, s0 + 1), k))
         out.append(ev)
     return out
 
@@ -3513,7 +3632,9 @@ def link_damage_events(damage: list, events: list, attack_events: list) -> None:
     for anchor, ev, cause, kind in sorted(cands, key=lambda c: -c[0]):  # 被弾に近い（新しい）判定を優先
         for d in damage:
             if d.round == ev.round and d.linked is None and 0 <= d.stage_timer - anchor <= DAMAGE_LINK_WINDOW:
-                d.linked, d.linked_kind, d.cause = ev, kind, cause
+                d.linked, d.linked_kind = ev, kind
+                if d.cause not in KEEP_CAUSES:   # パナし・投げ抜けを狩られた被弾は、確反を取られた等と同じ場面でも分けて数える
+                    d.cause = cause
                 break
 
 
@@ -3521,7 +3642,16 @@ def damage_detail(d: DamageEvent) -> str:
     """被弾の状況（原因の補足）。"""
     ja = LANG == "ja"
     bits = []
-    if d.linked is not None and d.base_cause and d.base_cause not in ("busy", "trade", "beaten", "out_ranged", "after_blocked", "neutral"):
+    if d.cause == "reversal_punished":
+        how = ("空振り" if ja else "whiffed") if d.my_whiffed else ("ガードされた" if ja else "blocked")
+        bits.append(f"{d.reversal_move}（{how}）" if ja else f"{d.reversal_move} ({how})")
+    elif d.cause in TECH_CAUSES.values():
+        frm = ("ガード明け" if ja else "after blocking") if d.tech_from == "guard" else ("起き上がり" if ja else "on wake-up")
+        if not d.tech_delay:
+            bits.append(f"{frm}にリバーサルで投げ（空振り）" if ja else f"reversal throw {frm} (whiffed)")
+        else:
+            bits.append(f"{frm}から {d.tech_delay}F 遅らせて投げ（空振り）" if ja else f"throw {d.tech_delay}F late {frm} (whiffed)")
+    elif d.linked is not None and d.base_cause and d.base_cause not in ("busy", "trade", "beaten", "out_ranged", "after_blocked", "neutral"):
         bits.append(damage_cause_label(d.base_cause))
     if d.cause == "throw":
         if d.wakeup:
@@ -3563,10 +3693,17 @@ def damage_advice(d: DamageEvent) -> str:
     """取るべき行動。既存の判定と同じ場面のときだけ（その判定が計算した反撃・割り込み・打ち返しの技）。
     状態から分けただけの被弾は、何をすべきだったかまでは断定しない。"""
     ev = d.linked
-    if ev is None:
-        return ""
     ja = LANG == "ja"
     c = d.cause
+    if c == "reversal_punished":
+        mv = d.reversal_move or d.my_move_name or ""
+        return f"{mv} はガード・空振りされると反撃を受ける。パナす場面と回数を選ぶ" if ja else \
+            f"{mv} gets punished when blocked or whiffed. Pick when and how often to use it"
+    if c in TECH_CAUSES.values():
+        return "投げ抜けを読まれた（シミー・様子見など）。ガードを続ける・遅らせる F を変える・投げ抜けを減らす" if ja else \
+            "Your throw tech was read (shimmy, wait, etc.). Keep blocking, vary the delay, or tech less often"
+    if ev is None:
+        return ""
     if c == "punished":
         adv = f"{-ev.advantage:+d}F" if ev.advantage is not None else "?"
         mv = ev.blocked_move_name or (f"#{ev.blocked_action}" if ev.blocked_action is not None else "")
@@ -3777,6 +3914,26 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
         opp_learned_startups = db.startups(opp_cid) if opp_cid is not None else {}
         fd_opp_moves = {m["name"]: m for m in (framedata.get(str(opp_cid)) or {}).get("moves", [])} if opp_cid is not None else {}
 
+        fd_my_moves = {m["name"]: m for m in (framedata.get(str(cid)) or {}).get("moves", [])} if cid is not None else {}
+        my_internal = _move_names(rep, side)
+
+        inv_family = _invuln_families(my_internal, my_namer, fd_my_moves)
+
+        def reversal_of(aids):   # 自分の技（同じ技の続きを含む）のうち、無敵・当て身のある技の名前
+            for aid in aids:
+                if aid is None:
+                    continue
+                if re.match(r"^ATK_CTA_4", str(my_internal.get(int(aid), "")).upper()):
+                    return L("ドライブリバーサル", "Drive Reversal")   # 公式の表には無いが完全無敵
+                m = fd_my_moves.get(my_namer.official(aid) or "")
+                if _is_reversal_move(m):
+                    return move_label(m["name"])
+            for aid in aids:   # 技名を特定できなかった: 同じ系統の技（内部名の先頭が同じ）がどれも無敵なら、その技として扱う
+                fam = inv_family.get(_move_family(my_internal.get(int(aid), ""))) if aid is not None else None
+                if fam:
+                    return move_label(fam)
+            return None
+
         def fd_of(aid):   # 相手の技の公式フレームデータ（技名が分からなければ None）
             off = opp_namer.official(aid) if aid is not None else None
             return fd_opp_moves.get(off) if off else None
@@ -3814,7 +3971,7 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
                 ev.punisher_move_name = opp_name(ev.punisher_action)
                 ev.turn_press_name = opp_name(ev.turn_press_action)
                 sr.attack_events.append(ev)
-            for d in find_damage_events(rep, frames, side):
+            for d in find_damage_events(rep, frames, side, reversal_of):
                 d.attacker_move_name = opp_name(d.attacker_action)
                 d.my_move_name = my_name(d.my_action)
                 sr.damage_events.append(d)

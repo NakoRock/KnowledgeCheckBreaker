@@ -5,6 +5,8 @@ tools/raw_frames/*.txt（同じ並びの 持続|硬直|ヒット|ガード|持�
 各技に active / recovery / hit / block と、全体F（total。持続の終わり＋硬直＋着地後）を付ける。
 tools/raw_props.txt（キャラごとに1行。extract_props.js で作る）があれば、各技に damage（ダメージ）と、
 備考から armor_break（アーマーブレイク属性）・armor（その技自身のアーマー: hits 回数、from-to 有効なF）を付ける。
+tools/raw_notes.txt（全キャラの備考。extract_notes.js で作る）があれば、備考から invuln（無敵の種類: full / strike / throw /
+projectile / anti_air / low）と counter（当て身）を付ける。
 
   python tools/build_framedata.py
 
@@ -25,6 +27,7 @@ RAW_EN_DIR = os.path.join(HERE, "raw_en")  # 英語版ページの技名（raw �
 RAW_CMD_DIR = os.path.join(HERE, "raw_cmd")  # コマンド（raw と同じ並び。1行目にrawのハッシュ）
 RAW_FRAMES_DIR = os.path.join(HERE, "raw_frames")  # 持続・硬直・硬直差（raw と同じ並び。1行目にrawのハッシュ）
 RAW_PROPS = os.path.join(HERE, "raw_props.txt")  # ダメージ・アーマーブレイク・アーマー（キャラごとに「slug|技数|raw のハッシュ:技,技,…」）
+RAW_NOTES = os.path.join(HERE, "raw_notes.txt")  # 備考（キャラごとに「# slug|技数|raw のハッシュ」の行のあと1行1技）
 OUT = os.path.join(HERE, "..", "analyzer", "framedata.json")
 SOURCE = "https://www.streetfighter.com/6/ja-jp/character/<slug>/frame"
 
@@ -183,6 +186,89 @@ def load_props(slug: str, raw_head: str, n: int):
     return out
 
 
+_NOTES = None
+
+
+def load_notes(slug: str, raw_head: str, n: int):
+    """raw_notes.txt の slug の備考（raw と同じ並びで1行1技）。件数・ハッシュが raw と違えば None。"""
+    global _NOTES
+    if _NOTES is None:
+        _NOTES = {}
+        if os.path.exists(RAW_NOTES):
+            head, rows = None, []
+            with open(RAW_NOTES, encoding="utf-8") as f:
+                for line in f.read().split("\n"):
+                    if line.startswith("# "):
+                        if head:
+                            _NOTES[head.split("|")[0]] = (head, rows)
+                        head, rows = line[2:].strip(), []
+                    elif head is not None:
+                        rows.append(line.strip())
+            if head:
+                _NOTES[head.split("|")[0]] = (head, rows)
+    if slug not in _NOTES:
+        return None
+    head, rows = _NOTES[slug]
+    _, cnt, h = head.split("|")
+    while len(rows) > int(cnt) and rows and rows[-1] == "":
+        rows = rows[:-1]   # ファイル末尾の空行
+    if int(cnt) != n or len(rows) != n or h != raw_head.lstrip("# ").split("|")[3]:
+        print(f"備考の並びが raw と一致しないため使いません: {slug}")
+        return None
+    return rows
+
+
+# 備考の「〜無敵」の種類。前から順に調べて、最初に当てはまったもの
+_INVULN_KINDS = [
+    ("full", re.compile(r"完全")),
+    ("low", re.compile(r"足元")),                 # 「足元無敵」（ソバットなど。パナす技ではない）
+    ("anti_air", re.compile(r"空中判定の打撃")),   # 「空中判定の打撃・空弾属性に対して無敵」（昇龍拳の出始め）
+    ("strike_throw", re.compile(r"打撃[・、/]?投げ")),
+    ("strike", re.compile(r"打撃")),
+    ("throw", re.compile(r"投げ")),
+    ("projectile", re.compile(r"飛び道具|弾")),
+]
+_COUNTER = re.compile(r"当て?身")
+
+
+def parse_notes(notes: str, name: str = "") -> dict:
+    """公式の備考から、その技自身の無敵（invuln: 種類の一覧）と当て身（counter）を読む。
+    「1-10F 完全無敵」「1-9F 打撃・投げに対して無敵」「5-11F 飛び道具無敵」などの「無敵」ごとに、その直前の文言で種類を決める。
+    「無敵にならない」、技の後（硬直終了から〜）の無敵、相手を無敵にするもの、「ヒット時のみ」の無敵は数えない。
+    「足元無敵」は low、読めない種類は other。"""
+    out: dict = {}
+    kinds = []
+    for m in re.finditer(r"無敵", notes or ""):
+        after = notes[m.end():m.end() + 6]
+        if after.startswith("にならない") or after.startswith("ではない"):
+            continue
+        # 直前の文言: 一つ前のフレーム表記（1-10F など）か区切りまで
+        before = notes[max(0, m.start() - 30):m.start()]
+        cut = max(before.rfind(" "), before.rfind("。"), before.rfind("※"))
+        ctx = before[cut + 1:] if cut >= 0 else before
+        if "無敵" in ctx:   # 「足元無敵、投げ無敵」: 前の無敵の後ろから
+            ctx = ctx[ctx.rfind("無敵") + 2:]
+        if re.search(r"終了から|相手を|相手が", ctx):
+            continue
+        # 「ヒット時のみ20-40F 完全無敵」: 当たったときだけの無敵（パナす技の無敵ではない）
+        if cut >= 0 and re.search(r"ヒット時のみ[\d\-～~F]*$", before[:cut]):
+            continue
+        for kind, rx in _INVULN_KINDS:
+            if rx.search(ctx):
+                if kind == "strike_throw":
+                    kinds += ["strike", "throw"]
+                else:
+                    kinds.append(kind)
+                break
+        else:
+            kinds.append("full" if not ctx.strip() or re.fullmatch(r"[\d\-,F ]*", ctx) else "other")
+    if kinds:
+        out["invuln"] = sorted(set(kinds))
+    if _COUNTER.search(notes or "") or _COUNTER.search(name or ""):
+        out["counter"] = True
+    return out
+
+
 def build():
     chars = {}
     for slug, (cid, en) in SLUGS.items():
@@ -203,6 +289,7 @@ def build():
         cmds = load_commands(slug, head, len(lines))
         frames = load_frames(slug, head, len(lines))
         props = load_props(slug, head, len(lines))
+        notes = load_notes(slug, head, len(lines))
         moves = []
         for i, (cat, name, st) in enumerate(lines):
             startup = parse_startup(st)
@@ -225,6 +312,8 @@ def build():
                     mv["landing"] = land
             if props:
                 mv.update(props[i])
+            if notes:
+                mv.update(parse_notes(notes[i], name))
             if ok:
                 mv["resource"] = resource_of(cat, name)
                 mv["reach"] = default_reach(cat, name, startup)
@@ -236,7 +325,8 @@ def build():
         "source": SOURCE,
         "note": "発生・持続・硬直・硬直差はCAPCOM公式サイトのフレームデータ（クラシック操作）。total = 持続の終わり＋硬直（＋着地後）。"
                 "reach は公式データに無いため種類ごとの概算値。"
-                "damage・armor_break・armor は公式のダメージと備考（アーマーブレイク属性・アーマー判定）から。",
+                "damage・armor_break・armor は公式のダメージと備考（アーマーブレイク属性・アーマー判定）から。"
+                "invuln（無敵の種類）・counter（当て身）は公式の備考から。",
         "built_from": sorted(os.listdir(RAW_DIR)),
         "characters": chars,
     }
@@ -245,6 +335,13 @@ def build():
     n_moves = sum(len(c["moves"]) for c in chars.values())
     n_punish = sum(1 for c in chars.values() for m in c["moves"] if m["punish"])
     print(f"{len(chars)} キャラ / {n_moves} 技（うち反撃候補 {n_punish}） → {os.path.relpath(OUT)}")
+    inv = [(c["slug"], m["name"], m.get("invuln"), m.get("counter")) for c in chars.values() for m in c["moves"]
+           if m.get("invuln") or m.get("counter")]
+    if inv:
+        print(f"無敵・当て身の技: {len(inv)}（種類が読めなかった「other」と当て身は下に出すので確認してください）")
+        for slug, name, kinds, counter in inv:
+            if counter or "other" in (kinds or []):
+                print(f"  {slug}: {name} {kinds or ''}{' 当て身' if counter else ''}")
 
 
 if __name__ == "__main__":

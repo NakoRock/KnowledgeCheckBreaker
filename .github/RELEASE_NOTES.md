@@ -1,3 +1,24 @@
+## What's new in 1.3.3-beta / 1.3.3-beta の変更点
+
+- **New damage cause "Reversal punished"**: a **Punish Counter** taken in the recovery of an invincible move or a counter move
+  after it was blocked or whiffed (OD Shoryuken, supers, Drive Reversal, parry-type counters, etc.). Counted separately even when
+  it is also "Got punished", so you can tell how much damage your reversals cost you. Which moves are invincible (fully, strike,
+  throw, projectile or anti-air) or counters is read from the official move notes for all 32 characters.
+  Moves that are only low-invincible (e.g. sobats) and invincibility that only applies on hit are not counted.
+- **New damage causes for whiffed throw techs**: a normal throw you pressed right after blocking or waking up (a throw tech)
+  whiffed and you got hit. Split by how late you pressed it after you could act:
+  0F = **Throw tech**, 1-4F = **Slightly delayed tech**, 5F or later = **Delayed tech**.
+  A throw pressed after doing something else, or later than 15F, is not treated as a tech.
+
+- **新しい被弾の原因「パナし行動を狩られた」**: 無敵技・当て身をガードされた・空振りした硬直に **パニッシュカウンター** を食らった被弾です
+  （OD 昇龍拳・SA・ドライブリバーサル・当て身技など）。「確反を取られた」と同じ場面でもこちらに分けて数えるので、
+  無敵技を出したことで受けたダメージを切り分けられます。無敵（完全・打撃・投げ・飛び道具・対空）と当て身は、全 32 キャラの公式の備考から読みます。
+  足元無敵だけの技（ソバットなど）と、ヒット時のみの無敵は数えません。
+- **投げ抜けの空振りを狩られた被弾の原因**: ガード明け・起き上がりに出した通常投げ（投げ抜け）が空振りして被弾したものを、
+  動けるようになってから投げを出すまでの遅らせ具合で分けます。
+  0F = **投げ抜け**、1〜4F = **微遅らせ投げ抜け**、5F 以上 = **遅らせグラップ**。
+  間に別の行動を挟んだ投げや、15F より遅く出した投げは投げ抜けとみなしません。
+
 ## What's new in 1.3.2-beta / 1.3.2-beta の変更点
 
 - **0F gaps**: a follow-up that lands on the very first frame you can act (e.g. Ken's crouching MK → M Jinrai Kick) was treated as a true blockstring.

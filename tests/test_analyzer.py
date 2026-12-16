@@ -3066,5 +3066,172 @@ class CleanupTest(unittest.TestCase):
         self.assertFalse(old & left)
         self.assertTrue(keep <= left)
 
+
+def reversal_scene(blocked=True, pc=True):
+    """P1 が無敵技（800）を出し、P2 がガード（blocked=False なら空振り）。P1 の硬直に P2 の技が当たる（pc = パニッシュカウンター）。"""
+    s = Sim(dist=1.0)
+    me, opp = s.p[0], s.p[1]
+    s.step(5)
+    me.update(action_id=800, action_frame=0, end_frame=60, margin_frame=60, act_st=ACT["SPECIAL"])
+    s.step(6)
+    if blocked:
+        opp.update(blockstun=20, hitstop=10, act_st=ACT["DEF"], action_id=50)
+        me["hitstop"] = 10
+    s.step(32)
+    opp.update(act_st=ACT["ATCK"], action_id=601, action_frame=0, blockstun=0)
+    s.step(3)
+    me.update(hitstun=20, act_st=ACT["DAMAGE"], counter_fw=1 if pc else 0, hp=8000)
+    opp.update(combo_count=1, combo_damage=2000)
+    s.step(3)
+    me["counter_fw"] = 0
+    s.step(25)
+    recover(s)
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "sf6punish_20261201_120000_test.json")
+        s.save(path)
+        rep = sp.load_replay(path)
+    frames = next(iter(sp.split_rounds(rep).values()))
+    return sp.find_damage_events(rep, frames, 0, lambda aids: "OD 昇龍拳" if 800 in aids else None)
+
+
+class ReversalPunishedTest(unittest.TestCase):
+    """無敵技・当て身の硬直にパニッシュカウンターを食らった被弾は「パナし行動を狩られた」。"""
+
+    def test_blocked_reversal(self):
+        d = reversal_scene()
+        self.assertEqual([(x.cause, x.reversal_move, x.my_whiffed) for x in d], [("reversal_punished", "OD 昇龍拳", False)])
+        self.assertIn("OD 昇龍拳", sp.damage_advice(d[0]))   # 既存の判定に結び付かなくても、取るべき行動を出す
+
+    def test_whiffed_reversal(self):
+        d = reversal_scene(blocked=False)
+        self.assertEqual([(x.cause, x.my_whiffed) for x in d], [("reversal_punished", True)])
+
+    def test_needs_punish_counter(self):
+        d = reversal_scene(pc=False)
+        self.assertEqual(len(d), 1)
+        self.assertNotEqual(d[0].cause, "reversal_punished")
+
+    def test_kept_when_linked(self):
+        d = reversal_scene()[0]
+        ev = sp.BlockEvent(defender=1, round=d.round, round_timer=None, stage_timer=d.stage_timer - 30,
+                           attacker_action=800, attacker_action_frame=0, distance=None, advantage=-30,
+                           advantage_source="observed", outcome="punished")
+        ev.atk_outcome = "punished"
+        sp.link_damage_events([d], [], [ev])
+        self.assertIs(d.linked, ev)                 # 確反を取られた場面と同じ場面として結び付けるが、
+        self.assertEqual(d.cause, "reversal_punished")   # 原因は分けて数える
+
+    def test_families(self):
+        class Namer:
+            def official(self, aid):
+                return {1: "弱 昇龍拳", 2: "OD 昇龍拳", 3: "弱 竜巻旋風脚", 4: "OD 竜巻旋風脚"}.get(aid)
+        internal = {1: "SPA_SYORYU_L", 2: "SPA_SYORYU_OD", 3: "SPA_TATSUMAKI_L", 4: "SPA_TATSUMAKI_OD", 5: "SPA_SYORYU_END", 6: "SPA_SYORYU_START"}
+        fd = {"弱 昇龍拳": {"name": "弱 昇龍拳", "invuln": ["anti_air"]}, "OD 昇龍拳": {"name": "OD 昇龍拳", "invuln": ["full"]},
+              "弱 竜巻旋風脚": {"name": "弱 竜巻旋風脚"}, "OD 竜巻旋風脚": {"name": "OD 竜巻旋風脚", "invuln": ["full"]}}
+        fam = sp._invuln_families(internal, Namer(), fd)
+        self.assertEqual(fam, {"SPA_SYORYU": "昇龍拳"})   # 竜巻は無敵でない強さがあるので系統では補わない
+
+    def test_parse_notes(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+        from build_framedata import parse_notes
+        self.assertEqual(parse_notes("1-10F 完全無敵 9-24F,33-74F 空中判定"), {"invuln": ["full"]})
+        self.assertEqual(parse_notes("1-9F 空中判定の打撃・空弾属性に対して無敵 5-11F 飛び道具無敵 9-51F 空中判定"),
+                         {"invuln": ["anti_air", "projectile"]})
+        self.assertEqual(parse_notes("1-9F 打撃・投げに対して無敵 最低保障ダメージ30％"), {"invuln": ["strike", "throw"]})
+        self.assertEqual(parse_notes("1-18F完全無敵"), {"invuln": ["full"]})
+        self.assertEqual(parse_notes("（パリィを継続した場合は無敵にならない）"), {})
+        self.assertEqual(parse_notes("動作中常に被パニッシュカウンター判定"), {})
+        self.assertEqual(parse_notes("", "スクトゥム(当身派生版)"), {"counter": True})
+        self.assertEqual(parse_notes("1-8F 打撃/投げに対して無敵"), {"invuln": ["strike", "throw"]})
+        self.assertEqual(parse_notes("11-24F 足元無敵、投げ無敵 9-21F 空中判定"), {"invuln": ["low", "throw"]})
+        self.assertEqual(parse_notes("8-15F足元無敵"), {"invuln": ["low"]})
+        self.assertEqual(parse_notes("ヒット時のみ20-40F 完全無敵"), {})   # 当たったときだけの無敵
+
+    def test_reversal_move_kinds(self):
+        self.assertTrue(sp._is_reversal_move({"invuln": ["throw"]}))
+        self.assertTrue(sp._is_reversal_move({"counter": True}))
+        self.assertFalse(sp._is_reversal_move({"invuln": ["low"]}))   # 足元無敵の技（ソバットなど）はパナす技ではない
+        self.assertFalse(sp._is_reversal_move({}))
+
+
+GETUP_ST = 40   # 起き上がり（テスト用の act_st 番号）
+
+
+def tech_scene(delay=0, wake=False, whiff=True, other_move=False):
+    """P1 がガード（wake=True なら起き上がり）の後、delay F 遅らせて通常投げ（NGS）を出す。投げが空振りして、硬直に P2 の技が当たる。"""
+    s = Sim(dist=1.0)
+    me, opp = s.p[0], s.p[1]
+    s.step(5)
+    if wake:
+        me.update(act_st=GETUP_ST, action_id=70, action_frame=0)
+        s.step(20)
+    else:
+        me.update(blockstun=12, hitstop=0, act_st=ACT["DEF"], action_id=50)
+        opp.update(act_st=ACT["ATCK"], action_id=600, action_frame=0, atk_x=0.5)
+        s.step(12)
+        me["blockstun"] = 1
+        s.step(1)
+        opp.update(atk_x=None)
+    me.update(blockstun=0, act_st=ACT["FOOTWORK"], action_id=1, action_frame=0)
+    if other_move:
+        me.update(act_st=ACT["ATCK"], action_id=610, action_frame=0)
+        s.step(2)
+        me.update(act_st=ACT["FOOTWORK"], action_id=1, action_frame=0)
+    if delay:
+        s.step(delay)
+    me.update(act_st=ACT["ATCK"], action_id=900, action_frame=0)
+    s.step(4)
+    me["thr_x"] = 0.8
+    s.step(3)
+    me["thr_x"] = None
+    s.step(6 if whiff else 0)
+    opp.update(act_st=ACT["ATCK"], action_id=601, action_frame=0)
+    s.step(2)
+    me.update(hitstun=20, act_st=ACT["DAMAGE"], counter_fw=1, hp=8000)
+    opp.update(combo_count=1, combo_damage=2000)
+    s.step(3)
+    me["counter_fw"] = 0
+    s.step(25)
+    recover(s)
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "sf6punish_20261201_120000_test.json")
+        s.save(path)
+        rep = sp.load_replay(path)
+    rep.act_st_names[GETUP_ST] = "GETUP"
+    rep.info["move_names"] = {"p1": {"0900": "NGS", "0610": "NMA_5LP"}}
+    frames = next(iter(sp.split_rounds(rep).values()))
+    return sp.find_damage_events(rep, frames, 0)
+
+
+class ThrowTechWhiffTest(unittest.TestCase):
+    """ガード明け・起き上がりに出した投げ（投げ抜け）が空振りして狩られた被弾は、遅らせた F で要因を分ける。"""
+
+    def test_delay_kinds(self):
+        for delay, wake, cause in [(0, False, "tech"), (3, False, "tech_slight_delay"), (5, False, "tech_delay"),
+                                   (0, True, "tech"), (4, True, "tech_slight_delay"), (9, True, "tech_delay")]:
+            d = tech_scene(delay, wake)
+            self.assertEqual([(x.cause, x.tech_from, x.tech_delay) for x in d],
+                             [(cause, "wakeup" if wake else "guard", delay)], (delay, wake))
+
+    def test_too_late_is_not_tech(self):
+        d = tech_scene(sp.TECH_MAX_DELAY + 3)
+        self.assertFalse(d[0].cause.startswith("tech"))
+
+    def test_other_action_between(self):
+        d = tech_scene(2, other_move=True)   # ガード明けに別の技を出してから投げた: 投げ抜けではない
+        self.assertFalse(d[0].cause.startswith("tech"))
+
+    def test_detail_and_advice(self):
+        old = sp.LANG
+        sp.set_language({"language": "ja"})
+        try:
+            self.assertIn("リバーサルで投げ", sp.damage_detail(tech_scene(0)[0]))
+            self.assertIn("5F 遅らせて", sp.damage_detail(tech_scene(5)[0]))
+            self.assertIn("投げ抜け", sp.damage_advice(tech_scene(0)[0]))
+            self.assertEqual(sp.damage_cause_label("tech_delay"), "遅らせグラップ")
+        finally:
+            sp.LANG = old
+
+
 if __name__ == "__main__":
     unittest.main()

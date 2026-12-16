@@ -1,4 +1,4 @@
-# Knowledge Check Breaker v1.3.2
+# Knowledge Check Breaker v1.3.3
 **Pass every knowledge check — no frame data homework required.**
 A missed-punish and frame-trap finder for Street Fighter 6 replays.
 
@@ -242,6 +242,8 @@ Moments where the opponent's attack **started** hitting you (later hits of a com
 
 - **Same moment as a table above**: got punished, string interrupted, pressed while minus, follow-up too slow, hit in a gap of a string, mashed while minus and got beaten, lost while taking your turn.
   Then **what to do** from that table is shown too (the interrupt you had, the move that wins, block, …)
+- **Reversal punished**: you took a **Punish Counter** in the recovery of an invincible move (fully, strike, throw, projectile or anti-air invincible; OD moves, supers and Drive Reversal included) or a counter move, after it was blocked or whiffed. Counted here even when it is also the same moment as a table above (got punished, etc.). Invincibility and counters come from the official move notes
+- **Throw tech / Slightly delayed tech / Delayed tech (whiffed)**: a normal throw you pressed right after blocking or waking up (a throw tech) whiffed and you got hit in its recovery. Split by how late you pressed it after you could act (0F = throw tech, 1-4F = slightly delayed tech, 5F or later = delayed tech). A throw pressed after doing something else, or later than 15F, is not treated as a tech. Counted here even when it is also the same moment as a table above
 - **Classified from your state when hit**: thrown, Drive Impact, wake-up, in the air, **jump-in (no anti-air; only moves the opponent started in the air, not rising moves like Shoryuken)**, trade, beaten during startup, your move lost, whiff punished,
   hit after your move was blocked, guard broken (mix-up), while parrying, while dashing, projectile, neutral.
   These say what happened, not what you should have done (the right answer depends on the situation)

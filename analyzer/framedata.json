@@ -1,6 +1,6 @@
 {
  "source": "https://www.streetfighter.com/6/ja-jp/character/<slug>/frame",
- "note": "発生・持続・硬直・硬直差はCAPCOM公式サイトのフレームデータ（クラシック操作）。total = 持続の終わり＋硬直（＋着地後）。reach は公式データに無いため種類ごとの概算値。damage・armor_break・armor は公式のダメージと備考（アーマーブレイク属性・アーマー判定）から。",
+ "note": "発生・持続・硬直・硬直差はCAPCOM公式サイトのフレームデータ（クラシック操作）。total = 持続の終わり＋硬直（＋着地後）。reach は公式データに無いため種類ごとの概算値。damage・armor_break・armor は公式のダメージと備考（アーマーブレイク属性・アーマー判定）から。invuln（無敵の種類）・counter（当て身）は公式の備考から。",
  "built_from": [
   "aki.txt",
   "alex.txt",
@@ -462,6 +462,9 @@
      "total": 47,
      "landing": 12,
      "damage": 1100,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -480,6 +483,9 @@
      "total": 57,
      "landing": 12,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -498,6 +504,9 @@
      "total": 62,
      "landing": 12,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -516,6 +525,9 @@
      "total": 67,
      "landing": 15,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -740,6 +752,10 @@
      "block": "-24",
      "total": 86,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -757,6 +773,9 @@
      "block": "-20",
      "total": 56,
      "damage": 2800,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -774,6 +793,9 @@
      "block": "-20",
      "total": 64,
      "damage": 2900,
+     "invuln": [
+      "full"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -790,6 +812,9 @@
      "block": "-20",
      "total": 114,
      "damage": 3000,
+     "invuln": [
+      "full"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -806,6 +831,9 @@
      "block": "-52",
      "total": 87,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -823,6 +851,9 @@
      "block": "-52",
      "total": 87,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -966,6 +997,9 @@
      "block": "-5",
      "total": 32,
      "damage": 900,
+     "invuln": [
+      "low"
+     ],
      "resource": null,
      "reach": 2.5
     },
@@ -1616,6 +1650,9 @@
      "total": 48,
      "landing": 12,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -1634,6 +1671,9 @@
      "total": 51,
      "landing": 12,
      "damage": 1100,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -1652,6 +1692,9 @@
      "total": 58,
      "landing": 15,
      "damage": 1300,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -1670,6 +1713,9 @@
      "total": 65,
      "landing": 15,
      "damage": 1400,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -1705,6 +1751,10 @@
      "block": "-29",
      "total": 108,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -1722,6 +1772,9 @@
      "block": "-29",
      "total": 58,
      "damage": 3000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -1739,6 +1792,9 @@
      "block": "-42",
      "total": 105,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -1756,6 +1812,9 @@
      "block": "-42",
      "total": 105,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -2475,6 +2534,10 @@
      "block": "-25",
      "total": 64,
      "damage": 1800,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -2492,6 +2555,10 @@
      "block": "-25",
      "total": 64,
      "damage": 2200,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -2509,6 +2576,9 @@
      "block": "-35",
      "total": 64,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -2526,6 +2596,9 @@
      "block": "-35",
      "total": 64,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -3218,6 +3291,9 @@
      "block": "-3",
      "total": 45,
      "damage": 1000,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -3235,6 +3311,9 @@
      "block": "-1",
      "total": 52,
      "damage": 1200,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -3252,6 +3331,9 @@
      "block": "-5",
      "total": 44,
      "damage": 1200,
+     "invuln": [
+      "projectile"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -3270,6 +3352,9 @@
      "total": 57,
      "landing": 12,
      "damage": 900,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -3288,6 +3373,9 @@
      "total": 63,
      "landing": 12,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -3306,6 +3394,10 @@
      "total": 81,
      "landing": 12,
      "damage": 1200,
+     "invuln": [
+      "anti_air",
+      "throw"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -3324,6 +3416,9 @@
      "total": 115,
      "landing": 12,
      "damage": 1400,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -3341,6 +3436,10 @@
      "block": "-22",
      "total": 122,
      "damage": 1700,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -3358,6 +3457,9 @@
      "block": "-35",
      "total": 144,
      "damage": 2000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -3375,6 +3477,9 @@
      "block": "-24",
      "total": 82,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -3392,6 +3497,9 @@
      "block": "-24",
      "total": 82,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -3840,6 +3948,9 @@
      "block": "-15",
      "total": 44,
      "damage": 900,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -3857,6 +3968,9 @@
      "block": "-14",
      "total": 46,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -3874,6 +3988,9 @@
      "block": "-11",
      "total": 46,
      "damage": 800,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -3891,6 +4008,9 @@
      "block": "-19",
      "total": 46,
      "damage": 800,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -3942,6 +4062,9 @@
      "block": "-9",
      "total": 46,
      "damage": 1000,
+     "invuln": [
+      "low"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -3959,6 +4082,10 @@
      "block": "-3",
      "total": 46,
      "damage": 800,
+     "invuln": [
+      "low",
+      "throw"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -3976,6 +4103,9 @@
      "block": "-23",
      "total": 60,
      "damage": 1350,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -3993,6 +4123,9 @@
      "block": "-20",
      "total": 60,
      "damage": 1400,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -4010,6 +4143,9 @@
      "block": "-16",
      "total": 60,
      "damage": 1500,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -4027,6 +4163,10 @@
      "block": "-20",
      "total": 60,
      "damage": 1500,
+     "invuln": [
+      "projectile",
+      "strike"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -4078,6 +4218,10 @@
      "block": "-49",
      "total": 78,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -4096,6 +4240,9 @@
      "total": 152,
      "landing": 34,
      "damage": 2800,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -4113,6 +4260,9 @@
      "block": "",
      "total": 80,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -4130,6 +4280,9 @@
      "block": "",
      "total": 80,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -4482,6 +4635,9 @@
      "block": "-18",
      "total": 59,
      "damage": 1000,
+     "invuln": [
+      "throw"
+     ],
      "resource": null,
      "reach": 2.2
     },
@@ -4580,6 +4736,9 @@
      "block": "-12",
      "total": 72,
      "damage": 1400,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -4597,6 +4756,10 @@
      "block": "-11",
      "total": 62,
      "damage": 1700,
+     "invuln": [
+      "anti_air",
+      "projectile"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -4790,6 +4953,7 @@
      "block": "",
      "total": 79,
      "damage": 2400,
+     "counter": true,
      "resource": null,
      "reach": 1.8
     },
@@ -4807,6 +4971,9 @@
      "block": "",
      "total": 77,
      "damage": 3500,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -4824,6 +4991,10 @@
      "block": "-35",
      "total": 174,
      "damage": 1100,
+     "invuln": [
+      "full",
+      "projectile"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -4840,6 +5011,9 @@
      "block": "",
      "total": 123,
      "damage": 4800,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -4857,6 +5031,9 @@
      "block": "",
      "total": 123,
      "damage": 5300,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -5594,6 +5771,7 @@
      "block": "",
      "total": 55,
      "damage": 800,
+     "counter": true,
      "resource": null,
      "reach": 1.8
     },
@@ -5611,6 +5789,7 @@
      "block": "",
      "total": 55,
      "damage": 1200,
+     "counter": true,
      "resource": "OD",
      "reach": 1.8
     },
@@ -5730,6 +5909,10 @@
      "block": "-33",
      "total": 84,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -5764,6 +5947,9 @@
      "block": "-50",
      "total": 85,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -5781,6 +5967,9 @@
      "block": "-50",
      "total": 85,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -6584,6 +6773,9 @@
      "block": "-10",
      "total": 128,
      "damage": 1920,
+     "invuln": [
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -6601,6 +6793,9 @@
      "block": "-10",
      "total": 128,
      "damage": 2100,
+     "invuln": [
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -6618,6 +6813,9 @@
      "block": "-22",
      "total": 133,
      "damage": 2040,
+     "invuln": [
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -6635,6 +6833,9 @@
      "block": "",
      "total": 67,
      "damage": 2800,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -6652,6 +6853,9 @@
      "block": "",
      "total": 80,
      "damage": 3100,
+     "invuln": [
+      "full"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -6668,6 +6872,9 @@
      "block": "",
      "total": 128,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -6684,6 +6891,9 @@
      "block": "-62",
      "total": 89,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -6701,6 +6911,9 @@
      "block": "-62",
      "total": 89,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -7150,6 +7363,9 @@
      "total": 56,
      "landing": 16,
      "damage": 900,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -7168,6 +7384,9 @@
      "total": 58,
      "landing": 16,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -7186,6 +7405,9 @@
      "total": 62,
      "landing": 16,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -7204,6 +7426,10 @@
      "total": 78,
      "landing": 16,
      "damage": 1500,
+     "invuln": [
+      "anti_air",
+      "full"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -7221,6 +7447,9 @@
      "total": 63,
      "landing": 16,
      "damage": 1500,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -7255,6 +7484,9 @@
      "block": "-2",
      "total": 43,
      "damage": 800,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -7272,6 +7504,9 @@
      "block": "3",
      "total": 48,
      "damage": 800,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -7289,6 +7524,9 @@
      "block": "3",
      "total": 45,
      "damage": 800,
+     "invuln": [
+      "projectile"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -7353,6 +7591,10 @@
      "block": "-24",
      "total": 62,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -7404,6 +7646,9 @@
      "total": 61,
      "landing": 34,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -7422,6 +7667,9 @@
      "total": 61,
      "landing": 34,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -7836,6 +8084,9 @@
      "total": 47,
      "landing": 12,
      "damage": 1100,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -7854,6 +8105,9 @@
      "total": 55,
      "landing": 12,
      "damage": 1300,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -7872,6 +8126,10 @@
      "total": 66,
      "landing": 15,
      "damage": 1400,
+     "invuln": [
+      "anti_air",
+      "projectile"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -7890,6 +8148,9 @@
      "total": 89,
      "landing": 15,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -7908,6 +8169,10 @@
      "total": 65,
      "landing": 15,
      "damage": 1700,
+     "invuln": [
+      "anti_air",
+      "projectile"
+     ],
      "excluded": "状態限定"
     },
     {
@@ -8311,6 +8576,10 @@
      "block": "-24",
      "total": 50,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -8345,6 +8614,9 @@
      "block": "-40",
      "total": 100,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -8362,6 +8634,9 @@
      "block": "-40",
      "total": 100,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -8822,6 +9097,10 @@
      "total": 54,
      "landing": 10,
      "damage": 1100,
+     "invuln": [
+      "anti_air",
+      "throw"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -8840,6 +9119,10 @@
      "total": 65,
      "landing": 15,
      "damage": 1300,
+     "invuln": [
+      "anti_air",
+      "throw"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -8858,6 +9141,9 @@
      "total": 111,
      "landing": 18,
      "damage": 1500,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -9045,6 +9331,9 @@
      "block": "1",
      "total": 43,
      "damage": 1000,
+     "invuln": [
+      "throw"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -9062,6 +9351,9 @@
      "block": "-2",
      "total": 40,
      "damage": 1100,
+     "invuln": [
+      "throw"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -9130,6 +9422,9 @@
      "block": "-29",
      "total": 62,
      "damage": 300,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -9243,6 +9538,9 @@
      "block": "-29",
      "total": 62,
      "damage": 300,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -9356,6 +9654,9 @@
      "block": "-29",
      "total": 62,
      "damage": 200,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -9633,6 +9934,9 @@
      "block": "-28",
      "total": 61,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -9650,6 +9954,9 @@
      "block": "-28",
      "total": 61,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -9912,6 +10219,9 @@
      "block": "-3",
      "total": 45,
      "damage": 900,
+     "invuln": [
+      "low"
+     ],
      "resource": null,
      "reach": 2.2
     },
@@ -10149,6 +10459,9 @@
      "total": 48,
      "landing": 12,
      "damage": 900,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -10167,6 +10480,9 @@
      "total": 55,
      "landing": 12,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -10185,6 +10501,9 @@
      "total": 60,
      "landing": 12,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -10203,6 +10522,10 @@
      "total": 59,
      "landing": 15,
      "damage": 1400,
+     "invuln": [
+      "anti_air",
+      "throw"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -10288,6 +10611,10 @@
      "block": "-36",
      "total": 101,
      "damage": 2200,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -10306,6 +10633,10 @@
      "total": 104,
      "landing": 24,
      "damage": 2600,
+     "invuln": [
+      "full",
+      "projectile"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -10323,6 +10654,9 @@
      "block": "",
      "total": 114,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -10340,6 +10674,9 @@
      "block": "",
      "total": 114,
      "damage": 5000,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -10820,6 +11157,9 @@
      "block": "-20",
      "total": 48,
      "damage": 700,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -10905,6 +11245,10 @@
      "block": "-46",
      "total": 80,
      "damage": 1800,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -10938,6 +11282,9 @@
      "block": "-36",
      "total": 70,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -10955,6 +11302,9 @@
      "block": "-36",
      "total": 70,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -11484,6 +11834,9 @@
      "block": "-24",
      "total": 53,
      "damage": 1300,
+     "invuln": [
+      "projectile"
+     ],
      "excluded": "状態限定"
     },
     {
@@ -11758,6 +12111,10 @@
      "block": "-53",
      "total": 91,
      "damage": 2100,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -11792,6 +12149,9 @@
      "block": "-75",
      "total": 110,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -11809,6 +12169,9 @@
      "block": "-75",
      "total": 110,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -12388,6 +12751,9 @@
      "total": 75,
      "landing": 17,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -12406,6 +12772,9 @@
      "total": 75,
      "landing": 17,
      "damage": 1300,
+     "invuln": [
+      "anti_air"
+     ],
      "excluded": "状態限定"
     },
     {
@@ -12423,6 +12792,9 @@
      "total": 75,
      "landing": 17,
      "damage": 1300,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -12441,6 +12813,9 @@
      "total": 75,
      "landing": 17,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "excluded": "状態限定"
     },
     {
@@ -12458,6 +12833,9 @@
      "total": 75,
      "landing": 17,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -12476,6 +12854,9 @@
      "total": 75,
      "landing": 17,
      "damage": 1500,
+     "invuln": [
+      "anti_air"
+     ],
      "excluded": "状態限定"
     },
     {
@@ -12493,6 +12874,9 @@
      "total": 70,
      "landing": 17,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -12511,6 +12895,9 @@
      "total": 70,
      "landing": 17,
      "damage": 1750,
+     "invuln": [
+      "full"
+     ],
      "excluded": "状態限定"
     },
     {
@@ -12639,6 +13026,10 @@
      "block": "-29",
      "total": 78,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -12656,6 +13047,10 @@
      "block": "-29",
      "total": 78,
      "damage": 2200,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "excluded": "状態限定"
     },
     {
@@ -12672,6 +13067,9 @@
      "block": "-46",
      "total": 73,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -12689,6 +13087,9 @@
      "block": "-46",
      "total": 73,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -13254,6 +13655,10 @@
      "block": "-32",
      "total": 201,
      "damage": 1800,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -13288,6 +13693,9 @@
      "block": "-31",
      "total": 65,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -13305,6 +13713,9 @@
      "block": "-31",
      "total": 65,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -14025,6 +14436,9 @@
      "block": "-16",
      "total": 45,
      "damage": 600,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -14125,6 +14539,9 @@
      "total": 45,
      "damage": 600,
      "armor_break": true,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -14163,6 +14580,9 @@
       "from": 12,
       "to": 27
      },
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -14185,6 +14605,9 @@
       "from": 12,
       "to": 30
      },
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -14207,6 +14630,9 @@
       "from": 12,
       "to": 34
      },
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -14230,6 +14656,9 @@
       "from": 12,
       "to": 30
      },
+     "invuln": [
+      "projectile"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -14316,6 +14745,7 @@
      "total": 30,
      "damage": 700,
      "armor_break": true,
+     "counter": true,
      "excluded": "派生技"
     },
     {
@@ -14332,6 +14762,7 @@
      "total": 30,
      "damage": 700,
      "armor_break": true,
+     "counter": true,
      "excluded": "派生技"
     },
     {
@@ -14438,6 +14869,7 @@
      "armor": {
       "hits": 2
      },
+     "counter": true,
      "excluded": "溜め・強化版"
     },
     {
@@ -14454,6 +14886,10 @@
      "block": "-37",
      "total": 63,
      "damage": 2400,
+     "invuln": [
+      "full"
+     ],
+     "counter": true,
      "excluded": "派生技"
     },
     {
@@ -14470,6 +14906,9 @@
      "block": "-44",
      "total": 110,
      "damage": 3000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -14487,6 +14926,9 @@
      "block": "-39",
      "total": 79,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -14504,6 +14946,9 @@
      "block": "-39",
      "total": 79,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -14834,6 +15279,9 @@
      "block": "-6",
      "total": 31,
      "damage": 700,
+     "invuln": [
+      "low"
+     ],
      "excluded": "同名の技が複数（状況限定）"
     },
     {
@@ -14850,6 +15298,9 @@
      "block": "-6",
      "total": 31,
      "damage": 700,
+     "invuln": [
+      "low"
+     ],
      "excluded": "同名の技が複数（状況限定）"
     },
     {
@@ -14866,6 +15317,10 @@
      "block": "-8",
      "total": 45,
      "damage": 1000,
+     "invuln": [
+      "low",
+      "throw"
+     ],
      "resource": null,
      "reach": 2.2
     },
@@ -15085,6 +15540,9 @@
      "total": 51,
      "landing": 15,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -15103,6 +15561,9 @@
      "total": 51,
      "landing": 15,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "excluded": "条件付き"
     },
     {
@@ -15120,6 +15581,9 @@
      "total": 53,
      "landing": 15,
      "damage": 1100,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -15138,6 +15602,9 @@
      "total": 53,
      "landing": 15,
      "damage": 1300,
+     "invuln": [
+      "anti_air"
+     ],
      "excluded": "条件付き"
     },
     {
@@ -15155,6 +15622,9 @@
      "total": 55,
      "landing": 15,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -15173,6 +15643,9 @@
      "total": 55,
      "landing": 15,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "excluded": "条件付き"
     },
     {
@@ -15190,6 +15663,9 @@
      "total": 57,
      "landing": 20,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -15508,6 +15984,10 @@
      "block": "-26",
      "total": 89,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -15526,6 +16006,9 @@
      "total": 84,
      "landing": 40,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -15544,6 +16027,9 @@
      "total": 84,
      "landing": 40,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -15839,6 +16325,9 @@
      "block": "-3",
      "total": 40,
      "damage": 900,
+     "invuln": [
+      "low"
+     ],
      "resource": null,
      "reach": 2.2
     },
@@ -16090,6 +16579,9 @@
      "block": "-13",
      "total": 45,
      "damage": 900,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -16107,6 +16599,9 @@
      "block": "-20",
      "total": 51,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -16124,6 +16619,9 @@
      "block": "-21",
      "total": 54,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -16141,6 +16639,9 @@
      "block": "-28",
      "total": 54,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -16376,6 +16877,10 @@
      "block": "-32",
      "total": 123,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -16410,6 +16915,9 @@
      "block": "-49",
      "total": 83,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -16427,6 +16935,9 @@
      "block": "-49",
      "total": 83,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -16825,6 +17336,9 @@
      "block": "-3",
      "total": 51,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -16842,6 +17356,9 @@
      "block": "-3",
      "total": 53,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -16859,6 +17376,9 @@
      "block": "-3",
      "total": 56,
      "damage": 1500,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -17081,6 +17601,10 @@
      "block": "-33",
      "total": 59,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -17098,6 +17622,10 @@
      "block": "-27",
      "total": 81,
      "damage": 2850,
+     "invuln": [
+      "full",
+      "projectile"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -17115,6 +17643,9 @@
      "block": "-34",
      "total": 73,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -17132,6 +17663,9 @@
      "block": "-34",
      "total": 73,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -18050,6 +18584,9 @@
      "block": "-45",
      "total": 102,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -18067,6 +18604,9 @@
      "block": "-43",
      "total": 94,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -18084,6 +18624,9 @@
      "block": "-43",
      "total": 108,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -18101,6 +18644,10 @@
      "block": "-43",
      "total": 104,
      "damage": 1500,
+     "invuln": [
+      "anti_air",
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -18118,6 +18665,9 @@
      "block": "-12",
      "total": 67,
      "damage": 1400,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -18135,6 +18685,9 @@
      "block": "-16",
      "total": 90,
      "damage": 1600,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -18152,6 +18705,9 @@
      "block": "-17",
      "total": 124,
      "damage": 1800,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -18169,6 +18725,9 @@
      "block": "-43",
      "total": 159,
      "damage": 2000,
+     "invuln": [
+      "projectile"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -18253,6 +18812,10 @@
      "hit": "D",
      "block": "-60※-93",
      "damage": 2200,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -18270,6 +18833,9 @@
      "block": "-27",
      "total": 70,
      "damage": 2600,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -18287,6 +18853,9 @@
      "block": "-27",
      "total": 70,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -18864,6 +19433,9 @@
      "total": 47,
      "landing": 12,
      "damage": 1100,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -18882,6 +19454,9 @@
      "total": 57,
      "landing": 12,
      "damage": 1300,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -18900,6 +19475,9 @@
      "total": 67,
      "landing": 15,
      "damage": 1500,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -18918,6 +19496,9 @@
      "total": 68,
      "landing": 15,
      "damage": 1700,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -19169,6 +19750,10 @@
      "block": "-41",
      "total": 106,
      "damage": 2200,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -19186,6 +19771,9 @@
      "block": "-35",
      "total": 63,
      "damage": 2800,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -19203,6 +19791,9 @@
      "block": "-41",
      "total": 69,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -19220,6 +19811,9 @@
      "block": "-41",
      "total": 69,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -19237,6 +19831,10 @@
      "block": "",
      "total": 84,
      "damage": 4700,
+     "invuln": [
+      "full",
+      "projectile"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -19721,6 +20319,9 @@
      "total": 61,
      "landing": 12,
      "damage": 1100,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -19739,6 +20340,9 @@
      "total": 74,
      "landing": 15,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -19757,6 +20361,9 @@
      "total": 82,
      "landing": 15,
      "damage": 1600,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -19775,6 +20382,9 @@
      "total": 99,
      "landing": 15,
      "damage": 2800,
+     "invuln": [
+      "anti_air"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -19792,6 +20402,9 @@
      "total": 72,
      "landing": 15,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -20047,6 +20660,10 @@
      "block": "-31",
      "total": 109,
      "damage": 2200,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -20064,6 +20681,9 @@
      "block": "-58",
      "total": 87,
      "damage": 500,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -20081,6 +20701,9 @@
      "block": "-51",
      "total": 82,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -20098,6 +20721,9 @@
      "block": "-51",
      "total": 82,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -20445,6 +21071,9 @@
      "block": "-20",
      "total": 53,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -20462,6 +21091,9 @@
      "block": "-20",
      "total": 59,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -20479,6 +21111,9 @@
      "block": "-23",
      "total": 73,
      "damage": 1600,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -20496,6 +21131,10 @@
      "block": "-3",
      "total": 51,
      "damage": 1300,
+     "invuln": [
+      "anti_air",
+      "projectile"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -20666,6 +21305,10 @@
      "block": "-41",
      "total": 113,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -20683,6 +21326,9 @@
      "block": "-34",
      "total": 82,
      "damage": 3000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -20700,6 +21346,9 @@
      "block": "-46",
      "total": 80,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -20717,6 +21366,9 @@
      "block": "-46",
      "total": 80,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -21064,6 +21716,9 @@
      "block": "3",
      "total": 43,
      "damage": 1000,
+     "invuln": [
+      "full"
+     ],
      "resource": null,
      "reach": 2.2
     },
@@ -21081,6 +21736,9 @@
      "block": "-2",
      "total": 45,
      "damage": 1000,
+     "invuln": [
+      "full"
+     ],
      "resource": null,
      "reach": 2.2
     },
@@ -21404,6 +22062,9 @@
      "total": 47,
      "landing": 12,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -21422,6 +22083,9 @@
      "total": 55,
      "landing": 12,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -21440,6 +22104,9 @@
      "total": 68,
      "landing": 15,
      "damage": 1300,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -21458,6 +22125,9 @@
      "total": 69,
      "landing": 15,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -21475,6 +22145,10 @@
      "block": "-26",
      "total": 78,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -21492,6 +22166,10 @@
      "block": "-27",
      "total": 79,
      "damage": 2600,
+     "invuln": [
+      "anti_air",
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -21526,6 +22204,9 @@
      "block": "ー",
      "total": 139,
      "damage": 2500,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -21543,6 +22224,9 @@
      "block": "-50",
      "total": 91,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -21560,6 +22244,9 @@
      "block": "-50",
      "total": 91,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -21921,6 +22608,9 @@
      "block": "-5",
      "total": 64,
      "damage": 700,
+     "invuln": [
+      "projectile"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -21954,6 +22644,9 @@
      "block": "-5",
      "total": 64,
      "damage": 700,
+     "invuln": [
+      "projectile"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -21987,6 +22680,9 @@
      "block": "-5",
      "total": 64,
      "damage": 700,
+     "invuln": [
+      "projectile"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -22003,6 +22699,9 @@
      "block": "-5",
      "total": 42,
      "damage": 700,
+     "invuln": [
+      "projectile"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -22036,6 +22735,9 @@
      "block": "0",
      "total": 39,
      "damage": 900,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -22054,6 +22756,9 @@
      "total": 52,
      "landing": 15,
      "damage": 900,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -22072,6 +22777,9 @@
      "total": 52,
      "landing": 15,
      "damage": 1100,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -22090,6 +22798,9 @@
      "total": 53,
      "landing": 15,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -22108,6 +22819,9 @@
      "total": 57,
      "landing": 16,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -22261,6 +22975,9 @@
      "block": "-31",
      "total": 90,
      "damage": 2000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -22278,6 +22995,9 @@
      "block": "-24",
      "total": 68,
      "damage": 2800,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -22295,6 +23015,9 @@
      "block": "-33",
      "total": 94,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -22312,6 +23035,9 @@
      "block": "-33",
      "total": 94,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -22455,6 +23181,9 @@
      "block": "-4",
      "total": 34,
      "damage": 900,
+     "invuln": [
+      "low"
+     ],
      "resource": null,
      "reach": 2.5
     },
@@ -22591,6 +23320,9 @@
      "block": "-3",
      "total": 34,
      "damage": 900,
+     "invuln": [
+      "low"
+     ],
      "resource": null,
      "reach": 2.2
     },
@@ -22823,6 +23555,9 @@
      "total": 48,
      "landing": 14,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -22841,6 +23576,9 @@
      "total": 55,
      "landing": 14,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -22859,6 +23597,9 @@
      "total": 60,
      "landing": 14,
      "damage": 1400,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -22877,6 +23618,9 @@
      "total": 72,
      "landing": 19,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -22911,6 +23655,9 @@
      "block": "-9",
      "total": 33,
      "damage": 900,
+     "invuln": [
+      "projectile"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -23113,6 +23860,9 @@
      "block": "-68",
      "total": 94,
      "damage": 1800,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -23130,6 +23880,9 @@
      "block": "-47",
      "total": 79,
      "damage": 2800,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -23147,6 +23900,9 @@
      "block": "-54",
      "total": 79,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -23164,6 +23920,9 @@
      "block": "-54",
      "total": 79,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -23426,6 +24185,9 @@
      "block": "-3",
      "total": 44,
      "damage": 600,
+     "invuln": [
+      "low"
+     ],
      "resource": null,
      "reach": 2.2
     },
@@ -23494,6 +24256,9 @@
      "block": "-24",
      "total": 53,
      "damage": 900,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -23853,6 +24618,11 @@
      "block": "-34",
      "total": 73,
      "damage": 2000,
+     "invuln": [
+      "anti_air",
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -23870,6 +24640,9 @@
      "block": "-29",
      "total": 55,
      "damage": 3000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -23887,6 +24660,9 @@
      "block": "-38",
      "total": 67,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -23904,6 +24680,9 @@
      "block": "-38",
      "total": 67,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -24542,6 +25321,10 @@
      "block": "",
      "total": 56,
      "damage": 1200,
+     "invuln": [
+      "anti_air",
+      "throw"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -24559,6 +25342,10 @@
      "block": "",
      "total": 58,
      "damage": 1400,
+     "invuln": [
+      "anti_air",
+      "throw"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -24576,6 +25363,9 @@
      "block": "-42",
      "total": 70,
      "damage": 1500,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -24593,6 +25383,9 @@
      "block": "-46",
      "total": 70,
      "damage": 1700,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": "OD",
      "reach": 2.6
     },
@@ -24712,6 +25505,10 @@
      "block": "-38",
      "total": 68,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -24729,6 +25526,9 @@
      "block": "-29",
      "total": 66,
      "damage": 3000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -24746,6 +25546,9 @@
      "block": "-38",
      "total": 69,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -24763,6 +25566,9 @@
      "block": "-38",
      "total": 69,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -25359,6 +26165,10 @@
      "block": "-24",
      "total": 51,
      "damage": 1000,
+     "invuln": [
+      "anti_air",
+      "throw"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -25427,6 +26237,7 @@
      "block": "-3",
      "total": 55,
      "damage": 1000,
+     "counter": true,
      "resource": null,
      "reach": 1.8
     },
@@ -25444,6 +26255,7 @@
      "block": "-3",
      "total": 55,
      "damage": 1200,
+     "counter": true,
      "resource": "OD",
      "reach": 1.8
     },
@@ -25461,6 +26273,9 @@
      "block": "2",
      "total": 59,
      "damage": 1100,
+     "invuln": [
+      "full"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -25478,6 +26293,9 @@
      "block": "-3",
      "total": 57,
      "damage": 1000,
+     "invuln": [
+      "full"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -25495,6 +26313,10 @@
      "block": "-99",
      "total": 129,
      "damage": 1900,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -25512,6 +26334,10 @@
      "block": "-99",
      "total": 129,
      "damage": 2300,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -25528,6 +26354,10 @@
      "block": "-99",
      "total": 129,
      "damage": 2700,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "excluded": "溜め・強化版"
     },
     {
@@ -25592,6 +26422,9 @@
      "block": "-45",
      "total": 90,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -25609,6 +26442,9 @@
      "block": "-45",
      "total": 90,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -26237,6 +27073,9 @@
      "total": 53,
      "landing": 12,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -26255,6 +27094,9 @@
      "total": 54,
      "landing": 12,
      "damage": 1200,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -26273,6 +27115,9 @@
      "total": 55,
      "landing": 12,
      "damage": 1300,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 1.8
     },
@@ -26291,6 +27136,9 @@
      "total": 61,
      "landing": 19,
      "damage": 1600,
+     "invuln": [
+      "full"
+     ],
      "resource": "OD",
      "reach": 1.8
     },
@@ -26427,6 +27275,10 @@
      "block": "-34",
      "total": 62,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -26444,6 +27296,9 @@
      "block": "-48",
      "total": 82,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -26461,6 +27316,9 @@
      "block": "-45",
      "total": 82,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
@@ -26941,6 +27799,9 @@
      "block": "-4",
      "total": 56,
      "damage": 1000,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -26958,6 +27819,9 @@
      "block": "-4",
      "total": 60,
      "damage": 1100,
+     "invuln": [
+      "anti_air"
+     ],
      "resource": null,
      "reach": 2.6
     },
@@ -27315,6 +28179,7 @@
      "block": "-3",
      "total": 58,
      "damage": 1500,
+     "counter": true,
      "resource": null,
      "reach": 1.8
     },
@@ -27349,6 +28214,10 @@
      "block": "-46",
      "total": 136,
      "damage": 2000,
+     "invuln": [
+      "strike",
+      "throw"
+     ],
      "resource": "SA1",
      "reach": 3.0
     },
@@ -27366,6 +28235,9 @@
      "block": "-41",
      "total": 69,
      "damage": 3000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA2",
      "reach": 3.0
     },
@@ -27383,6 +28255,9 @@
      "block": "-41",
      "total": 73,
      "damage": 4000,
+     "invuln": [
+      "full"
+     ],
      "resource": "SA3",
      "reach": 3.0
     },
@@ -27400,6 +28275,9 @@
      "block": "-41",
      "total": 73,
      "damage": 4500,
+     "invuln": [
+      "full"
+     ],
      "resource": "CA",
      "reach": 3.0
     },
