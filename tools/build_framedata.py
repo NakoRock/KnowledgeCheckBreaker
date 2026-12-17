@@ -9,6 +9,8 @@ tools/raw_notes.txt（全キャラの備考。extract_notes.js で作る）が�
 projectile / anti_air / low）と counter（当て身）を付ける。
 
   python tools/build_framedata.py
+  python tools/build_framedata.py --patch 20261217   （キャラクター調整の後。前の framedata.json と比べて、
+      フレームが変わった技・新しい技に patched を付ける。解析ツールはその技の調整前の実測を捨てて測り直す）
 
 各技について「確反に使える候補か」「ゲージが要るか」「リーチの目安」を付ける。
 判定ルールはこのファイルの classify() にまとめてある。
@@ -269,7 +271,36 @@ def parse_notes(notes: str, name: str = "") -> dict:
     return out
 
 
-def build():
+PATCH_KEYS = ("startup", "active", "recovery", "hit", "block", "total")
+
+
+def mark_patched(chars: dict, prev: dict, patch: str | None) -> int:
+    """前の framedata（prev の characters）と比べて、フレーム（PATCH_KEYS）が変わった技・新しい技に patched = patch を付ける。
+    変わっていない技は前の patched を引き継ぐ（前の調整で変わった印を残す）。同名の技は何番目かで対応させる。"""
+    n = 0
+    for cid, c in chars.items():
+        old = {}
+        seen: dict = {}
+        for m in (prev.get(cid) or {}).get("moves", []):
+            k = (m["name"], seen.get(m["name"], 0)); seen[m["name"]] = k[1] + 1
+            old[k] = m
+        seen = {}
+        for m in c["moves"]:
+            k = (m["name"], seen.get(m["name"], 0)); seen[m["name"]] = k[1] + 1
+            o = old.get(k)
+            if patch and (o is None or any(o.get(x) != m.get(x) for x in PATCH_KEYS)):
+                m["patched"] = patch
+                n += 1
+            elif o and o.get("patched"):
+                m["patched"] = o["patched"]
+    return n
+
+
+def build(patch: str | None = None):
+    prev = {}
+    if os.path.exists(OUT):
+        with open(OUT, encoding="utf-8") as f:
+            prev = json.load(f).get("characters", {})
     chars = {}
     for slug, (cid, en) in SLUGS.items():
         path = os.path.join(RAW_DIR, slug + ".txt")
@@ -321,12 +352,14 @@ def build():
                 mv["excluded"] = why
             moves.append(mv)
         chars[str(cid)] = {"slug": slug, "name": jname, "en": en, "moves": moves}
+    n_patched = mark_patched(chars, prev, patch)
     out = {
         "source": SOURCE,
         "note": "発生・持続・硬直・硬直差はCAPCOM公式サイトのフレームデータ（クラシック操作）。total = 持続の終わり＋硬直（＋着地後）。"
                 "reach は公式データに無いため種類ごとの概算値。"
                 "damage・armor_break・armor は公式のダメージと備考（アーマーブレイク属性・アーマー判定）から。"
-                "invuln（無敵の種類）・counter（当て身）は公式の備考から。",
+                "invuln（無敵の種類）・counter（当て身）は公式の備考から。"
+                "patched = その日付（YYYYMMDD）のキャラクター調整でフレームが変わった・追加された技。",
         "built_from": sorted(os.listdir(RAW_DIR)),
         "characters": chars,
     }
@@ -335,6 +368,8 @@ def build():
     n_moves = sum(len(c["moves"]) for c in chars.values())
     n_punish = sum(1 for c in chars.values() for m in c["moves"] if m["punish"])
     print(f"{len(chars)} キャラ / {n_moves} 技（うち反撃候補 {n_punish}） → {os.path.relpath(OUT)}")
+    if patch:
+        print(f"{patch} の調整でフレームが変わった・追加された技: {n_patched}")
     inv = [(c["slug"], m["name"], m.get("invuln"), m.get("counter")) for c in chars.values() for m in c["moves"]
            if m.get("invuln") or m.get("counter")]
     if inv:
@@ -345,4 +380,5 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    args = sys.argv[1:]
+    build(args[args.index("--patch") + 1] if "--patch" in args else None)

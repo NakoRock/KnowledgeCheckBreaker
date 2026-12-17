@@ -1,6 +1,6 @@
 {
  "source": "https://www.streetfighter.com/6/ja-jp/character/<slug>/frame",
- "note": "発生・持続・硬直・硬直差はCAPCOM公式サイトのフレームデータ（クラシック操作）。total = 持続の終わり＋硬直（＋着地後）。reach は公式データに無いため種類ごとの概算値。damage・armor_break・armor は公式のダメージと備考（アーマーブレイク属性・アーマー判定）から。invuln（無敵の種類）・counter（当て身）は公式の備考から。",
+ "note": "発生・持続・硬直・硬直差はCAPCOM公式サイトのフレームデータ（クラシック操作）。total = 持続の終わり＋硬直（＋着地後）。reach は公式データに無いため種類ごとの概算値。damage・armor_break・armor は公式のダメージと備考（アーマーブレイク属性・アーマー判定）から。invuln（無敵の種類）・counter（当て身）は公式の備考から。patched = その日付（YYYYMMDD）のキャラクター調整でフレームが変わった・追加された技。",
  "built_from": [
   "aki.txt",
   "alex.txt",
@@ -120,11 +120,12 @@
      "active": "10-14",
      "recovery": "18",
      "hit": "4",
-     "block": "-2",
+     "block": "-3",
      "total": 32,
      "damage": 800,
      "resource": null,
-     "reach": 2.5
+     "reach": 2.5,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -137,11 +138,12 @@
      "active": "12-15",
      "recovery": "20",
      "hit": "9",
-     "block": "1",
+     "block": "3",
      "total": 35,
      "damage": 900,
      "resource": null,
-     "reach": 2.5
+     "reach": 2.5,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -341,11 +343,12 @@
      "active": "9-12",
      "recovery": "20",
      "hit": "D",
-     "block": "-8",
+     "block": "3",
      "total": 32,
      "damage": 1000,
      "resource": null,
-     "reach": 2.2
+     "reach": 2.2,
+     "patched": "20261217"
     },
     {
      "cat": "U",
@@ -1955,11 +1958,12 @@
      "active": "12-15",
      "recovery": "17",
      "hit": "7",
-     "block": "2",
+     "block": "3",
      "total": 32,
      "damage": 630,
      "resource": null,
-     "reach": 2.5
+     "reach": 2.5,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -2108,11 +2112,12 @@
      "active": "27-29",
      "recovery": "※21",
      "hit": "1",
-     "block": "-3",
+     "block": "-2",
      "total": 50,
      "damage": 720,
      "resource": null,
-     "reach": 2.2
+     "reach": 2.2,
+     "patched": "20261217"
     },
     {
      "cat": "U",
@@ -2875,11 +2880,12 @@
      "active": "8-13",
      "recovery": "14",
      "hit": "5",
-     "block": "-1",
+     "block": "1",
      "total": 27,
      "damage": 800,
      "resource": null,
-     "reach": 2.2
+     "reach": 2.2,
+     "patched": "20261217"
     },
     {
      "cat": "U",
@@ -4059,14 +4065,15 @@
      "active": "20-22",
      "recovery": "24",
      "hit": "3",
-     "block": "-9",
+     "block": "-10",
      "total": 46,
      "damage": 1000,
      "invuln": [
       "low"
      ],
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -4874,13 +4881,14 @@
      "name_en": "Siberian Express(Close range)",
      "cmd": "63214+LK/MK",
      "active": "28-29",
-     "recovery": "41",
+     "recovery": "55",
      "hit": "D",
      "block": "",
-     "total": 70,
+     "total": 84,
      "damage": 2700,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -4891,13 +4899,14 @@
      "name_en": "OD Siberian Express(Close range)",
      "cmd": "63214+KK",
      "active": "23-24",
-     "recovery": "44",
+     "recovery": "55",
      "hit": "D",
      "block": "",
-     "total": 68,
+     "total": 79,
      "damage": 3000,
      "resource": "OD",
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -5074,19 +5083,20 @@
     {
      "cat": "T",
      "name": "ジャーマンスープレックス",
-     "startup_text": "5",
-     "startup": 5,
+     "startup_text": "8",
+     "startup": 8,
      "punish": true,
      "name_en": "German Suplex",
      "cmd": "6+LPLK",
-     "active": "5-7",
+     "active": "8-10",
      "recovery": "23",
      "hit": "",
      "block": "",
-     "total": 30,
+     "total": 33,
      "damage": 1500,
      "resource": null,
-     "reach": 1.2
+     "reach": 1.2,
+     "patched": "20261217"
     },
     {
      "cat": "T",
@@ -5125,19 +5135,20 @@
     {
      "cat": "T",
      "name": "ブレーンバスター",
-     "startup_text": "5",
-     "startup": 5,
+     "startup_text": "8",
+     "startup": 8,
      "punish": true,
      "name_en": "Brain Buster",
      "cmd": "2+LPLK",
-     "active": "5-7",
+     "active": "8-10",
      "recovery": "23",
      "hit": "",
      "block": "",
-     "total": 30,
+     "total": 33,
      "damage": 1500,
      "resource": null,
-     "reach": 1.2
+     "reach": 1.2,
+     "patched": "20261217"
     }
    ]
   },
@@ -7810,11 +7821,12 @@
      "active": "12-13",
      "recovery": "※23",
      "hit": "1",
-     "block": "-5",
+     "block": "-4",
      "total": 36,
      "damage": 800,
      "resource": null,
-     "reach": 2.5
+     "reach": 2.5,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -7945,12 +7957,13 @@
      "cmd": "HK",
      "active": "8-11",
      "recovery": "24",
-     "hit": "1",
+     "hit": "2",
      "block": "-4",
      "total": 35,
      "damage": 800,
      "resource": null,
-     "reach": 2.2
+     "reach": 2.2,
+     "patched": "20261217"
     },
     {
      "cat": "U",
@@ -9328,14 +9341,15 @@
      "active": "25-27",
      "recovery": "16",
      "hit": "D",
-     "block": "1",
+     "block": "2",
      "total": 43,
      "damage": 1000,
      "invuln": [
       "throw"
      ],
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -10140,19 +10154,20 @@
     {
      "cat": "N",
      "name": "しゃがみ中P（ホーリーアース）",
-     "startup_text": "8",
-     "startup": 8,
+     "startup_text": "7",
+     "startup": 7,
      "punish": true,
      "name_en": "Crouching Medium Punch",
      "cmd": "2+MP",
-     "active": "8-10",
+     "active": "7-9",
      "recovery": "18",
      "hit": "1",
-     "block": "-3",
-     "total": 28,
+     "block": "-2",
+     "total": 27,
      "damage": 700,
      "resource": null,
-     "reach": 2.1
+     "reach": 2.1,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -15677,14 +15692,15 @@
      "punish": true,
      "name_en": "L Sonic Blade",
      "cmd": "214+LP",
-     "active": "16-60",
+     "active": "16-80",
      "recovery": "全体 42",
      "hit": "-3",
      "block": "-4",
      "total": 42,
      "damage": 400,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -16186,12 +16202,13 @@
      "cmd": "2+LP",
      "active": "4-6",
      "recovery": "10",
-     "hit": "3",
+     "hit": "4",
      "block": "-3",
      "total": 16,
      "damage": 200,
      "resource": null,
-     "reach": 1.6
+     "reach": 1.6,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -16715,11 +16732,11 @@
     },
     {
      "cat": "S",
-     "name": "弱 サイコフリッカー",
+     "name": "弱 サイコフリッカー(Lv1)",
      "startup_text": "16",
      "startup": 16,
      "punish": true,
-     "name_en": "L Psycho Flicker",
+     "name_en": "L Psycho Flicker(Lv1)",
      "cmd": "236+LK",
      "active": "16-19",
      "recovery": "26",
@@ -16728,15 +16745,16 @@
      "total": 45,
      "damage": 800,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
-     "name": "弱 サイコフリッカー（ホールド）",
+     "name": "弱 サイコフリッカー(Lv2)",
      "startup_text": "31",
      "startup": 31,
      "punish": false,
-     "name_en": "L Psycho Flicker (Charged)",
+     "name_en": "L Psycho Flicker(Lv2)",
      "cmd": "236+LK",
      "active": "31-35",
      "recovery": "24",
@@ -16744,15 +16762,33 @@
      "block": "4",
      "total": 59,
      "damage": 1000,
-     "excluded": "溜め・強化版"
+     "excluded": "溜め・強化版",
+     "patched": "20261217"
     },
     {
      "cat": "S",
-     "name": "中 サイコフリッカー",
+     "name": "弱 サイコフリッカー(Lv3)",
+     "startup_text": "31",
+     "startup": 31,
+     "punish": false,
+     "name_en": "L Psycho Flicker(Lv3)",
+     "cmd": "236+LK",
+     "active": "31-35",
+     "recovery": "24",
+     "hit": "D",
+     "block": "4",
+     "total": 59,
+     "damage": 1200,
+     "excluded": "溜め・強化版",
+     "patched": "20261217"
+    },
+    {
+     "cat": "S",
+     "name": "中 サイコフリッカー(Lv1)",
      "startup_text": "20",
      "startup": 20,
      "punish": true,
-     "name_en": "M Psycho Flicker",
+     "name_en": "M Psycho Flicker(Lv1)",
      "cmd": "236+MK",
      "active": "20-23",
      "recovery": "26",
@@ -16761,15 +16797,16 @@
      "total": 49,
      "damage": 900,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
-     "name": "中 サイコフリッカー（ホールド）",
+     "name": "中 サイコフリッカー(Lv2)",
      "startup_text": "35",
      "startup": 35,
      "punish": false,
-     "name_en": "M Psycho Flicker (Charged)",
+     "name_en": "M Psycho Flicker(Lv2)",
      "cmd": "236+MK",
      "active": "35-39",
      "recovery": "24",
@@ -16777,15 +16814,33 @@
      "block": "4",
      "total": 63,
      "damage": 1000,
-     "excluded": "溜め・強化版"
+     "excluded": "溜め・強化版",
+     "patched": "20261217"
     },
     {
      "cat": "S",
-     "name": "強 サイコフリッカー",
+     "name": "中 サイコフリッカー(Lv3)",
+     "startup_text": "35",
+     "startup": 35,
+     "punish": false,
+     "name_en": "M Psycho Flicker(Lv3)",
+     "cmd": "236+MK",
+     "active": "35-39",
+     "recovery": "24",
+     "hit": "D",
+     "block": "4",
+     "total": 63,
+     "damage": 1200,
+     "excluded": "溜め・強化版",
+     "patched": "20261217"
+    },
+    {
+     "cat": "S",
+     "name": "強 サイコフリッカー(Lv1)",
      "startup_text": "17",
      "startup": 17,
      "punish": true,
-     "name_en": "H Psycho Flicker",
+     "name_en": "H Psycho Flicker(Lv1)",
      "cmd": "236+HK",
      "active": "17-24",
      "recovery": "18",
@@ -16794,15 +16849,16 @@
      "total": 42,
      "damage": 800,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
-     "name": "強 サイコフリッカー（ホールド）",
+     "name": "強 サイコフリッカー(Lv2)",
      "startup_text": "35",
      "startup": 35,
      "punish": false,
-     "name_en": "H Psycho Flicker (Charged)",
+     "name_en": "H Psycho Flicker(Lv2)",
      "cmd": "236+HK",
      "active": "35-44",
      "recovery": "19",
@@ -16810,7 +16866,25 @@
      "block": "",
      "total": 63,
      "damage": 1000,
-     "excluded": "溜め・強化版"
+     "excluded": "溜め・強化版",
+     "patched": "20261217"
+    },
+    {
+     "cat": "S",
+     "name": "強 サイコフリッカー(Lv3)",
+     "startup_text": "35",
+     "startup": 35,
+     "punish": false,
+     "name_en": "H Psycho Flicker(Lv3)",
+     "cmd": "236+HK",
+     "active": "35-44",
+     "recovery": "19",
+     "hit": "",
+     "block": "",
+     "total": 63,
+     "damage": 1200,
+     "excluded": "溜め・強化版",
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -17128,12 +17202,13 @@
      "cmd": "2+MP",
      "active": "8-11",
      "recovery": "16",
-     "hit": "3",
+     "hit": "5",
      "block": "-3",
      "total": 27,
      "damage": 600,
      "resource": null,
-     "reach": 2.1
+     "reach": 2.1,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -17155,19 +17230,20 @@
     {
      "cat": "N",
      "name": "しゃがみ強P（スーパー出足払い）",
-     "startup_text": "11",
-     "startup": 11,
+     "startup_text": "10",
+     "startup": 10,
      "punish": true,
      "name_en": "Crouching Heavy Punch",
      "cmd": "2+HP",
-     "active": "11-14",
-     "recovery": "※17",
+     "active": "10-14",
+     "recovery": "16",
      "hit": "3",
      "block": "-3",
-     "total": 31,
+     "total": 30,
      "damage": 800,
      "resource": null,
-     "reach": 2.5
+     "reach": 2.5,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -18108,10 +18184,11 @@
      "active": "21-24",
      "recovery": "20",
      "hit": "1",
-     "block": "-11",
+     "block": "-10",
      "total": 44,
      "damage": 600,
-     "excluded": "連携の2段目以降"
+     "excluded": "連携の2段目以降",
+     "patched": "20261217"
     },
     {
      "cat": "U",
@@ -20949,11 +21026,12 @@
      "active": "10-15",
      "recovery": "21",
      "hit": "0",
-     "block": "-9",
+     "block": "-4",
      "total": 36,
      "damage": 900,
      "resource": null,
-     "reach": 2.5
+     "reach": 2.5,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -21674,7 +21752,7 @@
      "startup_text": "18",
      "startup": 18,
      "punish": true,
-     "name_en": "Power Dunk",
+     "name_en": "Power Dunk)",
      "cmd": "MP>HK>HK",
      "active": "18-47",
      "recovery": "33",
@@ -22182,13 +22260,14 @@
      "name_en": "SA2 Twin Geyser",
      "cmd": "PP",
      "active": "22-27",
-     "recovery": "43",
+     "recovery": "42",
      "hit": "D",
      "block": "ー",
-     "total": 70,
+     "total": 69,
      "damage": 1100,
      "resource": "SA2",
-     "reach": 3.0
+     "reach": 3.0,
+     "patched": "20261217"
     },
     {
      "cat": "A",
@@ -22436,13 +22515,14 @@
      "name_en": "Crouching Medium Punch",
      "cmd": "2+MP",
      "active": "6-9",
-     "recovery": "15",
-     "hit": "5",
+     "recovery": "16",
+     "hit": "4",
      "block": "-3",
-     "total": 24,
+     "total": 25,
      "damage": 600,
      "resource": null,
-     "reach": 2.1
+     "reach": 2.1,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -23451,10 +23531,11 @@
      "active": "13-15",
      "recovery": "26",
      "hit": "-2",
-     "block": "-11",
+     "block": "-17",
      "total": 41,
      "damage": 500,
-     "excluded": "連携の2段目以降"
+     "excluded": "連携の2段目以降",
+     "patched": "20261217"
     },
     {
      "cat": "U",
@@ -24856,10 +24937,11 @@
      "active": "25-27",
      "recovery": "20",
      "hit": "D",
-     "block": "2",
+     "block": "3",
      "total": 47,
      "damage": 1000,
-     "excluded": "溜め・強化版"
+     "excluded": "溜め・強化版",
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -25793,12 +25875,13 @@
      "cmd": "2+MK",
      "active": "8-10",
      "recovery": "19",
-     "hit": "1",
+     "hit": "2",
      "block": "-6",
      "total": 29,
      "damage": 500,
      "resource": null,
-     "reach": 2.1
+     "reach": 2.1,
+     "patched": "20261217"
     },
     {
      "cat": "N",
@@ -26061,14 +26144,15 @@
      "punish": true,
      "name_en": "Sun Flare(Lv1)",
      "cmd": "214+MP214+HP",
-     "active": "21-26",
-     "recovery": "21",
+     "active": "21-28",
+     "recovery": "19",
      "hit": "D",
      "block": "-4",
      "total": 47,
      "damage": 900,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -26570,7 +26654,7 @@
      "hit": "2",
      "block": "-3",
      "total": 43,
-     "damage": 800,
+     "damage": 900,
      "resource": null,
      "reach": 2.5
     },
@@ -27017,12 +27101,13 @@
      "cmd": "214+MP",
      "active": "21-22",
      "recovery": "24",
-     "hit": "D",
+     "hit": "2",
      "block": "-3",
      "total": 46,
      "damage": 1100,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -27044,19 +27129,20 @@
     {
      "cat": "S",
      "name": "OD タリム・ン・ハンギン",
-     "startup_text": "20",
-     "startup": 20,
+     "startup_text": "17",
+     "startup": 17,
      "punish": true,
      "name_en": "OD Talim ng Hangin",
      "cmd": "214+PP",
-     "active": "20-21",
+     "active": "17-18",
      "recovery": "28",
      "hit": "D",
      "block": "-12",
-     "total": 49,
+     "total": 46,
      "damage": 800,
      "resource": "OD",
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -27247,19 +27333,37 @@
     {
      "cat": "S",
      "name": "リニャ・ン・リワナグ",
-     "startup_text": "22",
-     "startup": 22,
+     "startup_text": "20",
+     "startup": 20,
      "punish": true,
      "name_en": "Linya ng Liwanag",
      "cmd": "4+KK",
-     "active": "22-23",
-     "recovery": "20",
+     "active": "20-21",
+     "recovery": "24",
      "hit": "D",
      "block": "-3",
-     "total": 43,
+     "total": 45,
      "damage": 1100,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
+    },
+    {
+     "cat": "S",
+     "name": "リニャ・ン・リワナグ（ホールド）",
+     "startup_text": "22",
+     "startup": 22,
+     "punish": false,
+     "name_en": "Linya ng Liwanag(Charged)",
+     "cmd": "4+KK",
+     "active": "22-23",
+     "recovery": "24",
+     "hit": "D",
+     "block": "-3",
+     "total": 47,
+     "damage": 1100,
+     "excluded": "溜め・強化版",
+     "patched": "20261217"
     },
     {
      "cat": "A",
@@ -27313,14 +27417,15 @@
      "active": "10-12",
      "recovery": "70",
      "hit": "D",
-     "block": "-45",
+     "block": "-48",
      "total": 82,
      "damage": 4500,
      "invuln": [
       "full"
      ],
      "resource": "CA",
-     "reach": 3.0
+     "reach": 3.0,
+     "patched": "20261217"
     },
     {
      "cat": "T",
@@ -27728,13 +27833,14 @@
      "name_en": "H Arm of Justice",
      "cmd": "236+HP",
      "active": "28-33",
-     "recovery": "20",
+     "recovery": "17",
      "hit": "D",
      "block": "2",
-     "total": 53,
+     "total": 50,
      "damage": 1000,
      "resource": null,
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -27761,13 +27867,14 @@
      "name_en": "OD Arm of Justice",
      "cmd": "236+PP",
      "active": "23-28",
-     "recovery": "20",
+     "recovery": "17",
      "hit": "D",
      "block": "2",
-     "total": 48,
+     "total": 45,
      "damage": 1000,
      "resource": "OD",
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -27964,19 +28071,20 @@
     {
      "cat": "S",
      "name": "OD 息吹の円筒",
-     "startup_text": "17",
-     "startup": 17,
+     "startup_text": "15",
+     "startup": 15,
      "punish": true,
      "name_en": "OD Breathing Ring",
      "cmd": "236+KK",
      "active": "",
-     "recovery": "全体 48",
+     "recovery": "全体 46",
      "hit": "D",
      "block": "1",
-     "total": 48,
+     "total": 46,
      "damage": 600,
      "resource": "OD",
-     "reach": 2.6
+     "reach": 2.6,
+     "patched": "20261217"
     },
     {
      "cat": "S",
@@ -28173,15 +28281,16 @@
      "punish": true,
      "name_en": "Indomitable Defense",
      "cmd": "22+HK",
-     "active": "3-28",
+     "active": "3-30",
      "recovery": "30",
      "hit": "D",
      "block": "-3",
-     "total": 58,
-     "damage": 1500,
+     "total": 60,
+     "damage": 1000,
      "counter": true,
      "resource": null,
-     "reach": 1.8
+     "reach": 1.8,
+     "patched": "20261217"
     },
     {
      "cat": "S",

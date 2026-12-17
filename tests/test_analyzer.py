@@ -14,6 +14,7 @@ import sf6_punish as sp  # noqa: E402
 sp.LANG = "ja"  # テストは日本語表示の文言で確認する
 sp.DEFAULT_EXCLUDED = os.path.join(tempfile.mkdtemp(), "excluded_moves.json")
 
+sp.GAME_PATCH = ("20000101", "20000101_000000")   # テストの記録（2026-12-01 など）を調整後として扱う
 ACT = {"FOOTWORK": 0, "ATCK": 1, "DEF": 2, "DAMAGE": 3, "WALK": 4, "SUPER": 5, "SPECIAL": 6, "HOLD": 7}
 PCOLS = ["action_id", "action_frame", "end_frame", "margin_frame", "act_st", "hitstun", "blockstun",
          "hitstop", "hp", "posX", "posY", "drive", "burnout", "combo_count", "combo_damage", "counter_fw", "counter_dm",
@@ -3231,6 +3232,58 @@ class ThrowTechWhiffTest(unittest.TestCase):
             self.assertEqual(sp.damage_cause_label("tech_delay"), "遅らせグラップ")
         finally:
             sp.LANG = old
+
+
+class PatchTest(unittest.TestCase):
+    """キャラクター調整: フレームが変わった技に patched を付け、その技の調整前の実測（発生・全体F）を捨てる。"""
+
+    def test_mark_patched(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+        from build_framedata import mark_patched
+        prev = {"1": {"moves": [{"name": "A", "startup": 5, "block": "-2"}, {"name": "B", "startup": 7, "patched": "20260101"},
+                                {"name": "C", "startup": 9}, {"name": "C", "startup": 9, "recovery": "20"}]}}
+        new = {"1": {"moves": [{"name": "A", "startup": 5, "block": "-1"}, {"name": "B", "startup": 7},
+                               {"name": "C", "startup": 9}, {"name": "C", "startup": 9, "recovery": "20"}, {"name": "D", "startup": 4}]}}
+        self.assertEqual(mark_patched(new, prev, "20261217"), 2)
+        self.assertEqual([m.get("patched") for m in new["1"]["moves"]], ["20261217", "20260101", None, None, "20261217"])
+
+    def test_roll_patch(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "learned.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"version": sp.LEARNED_DB_VERSION, "files": ["sf6punish_20261216_100000_x.json"],
+                           "chars": {"1": {"600": {"n": 3, "kind": {"strike": 3}, "startup": {"4": 3}, "res": {"none": 3},
+                                                   "reach": [1.0], "prof": []}}},
+                           "names": {"1": {"600": "ATK_5LP"}}, "starts": {"1": {"600": {"t": {"14": 3}}}},
+                           "reads": {"1": {"600": {"601": {"n": 1, "k": "cancel"}}}}}, f)
+            old = sp.GAME_PATCH
+            sp.GAME_PATCH = ("20261217", "20261217_120000")
+            try:
+                db = sp.LearnedDB(path)
+                self.assertEqual((db.chars, db.starts, db.reads), ({}, {}, {}))   # 調整前の実測は使わない
+                self.assertEqual(db.names, {"1": {"600": "ATK_5LP"}})              # 技名の表は残す
+                self.assertEqual(db.files, ["sf6punish_20261216_100000_x.json"])
+                self.assertTrue(os.path.exists(os.path.join(td, "learned.before_20261217.json")))   # 退避
+                db.save()
+                again = sp.LearnedDB(path)
+                self.assertEqual(again.patch, "20261217")
+            finally:
+                sp.GAME_PATCH = old
+
+    def test_before_patch_capture_is_not_learned(self):
+        old = sp.GAME_PATCH
+        sp.GAME_PATCH = ("20261217", "20261217_120000")
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                db = sp.LearnedDB(os.path.join(td, "learned.json"))
+                for name, learned in (("sf6punish_20261217_115959_a.json", False), ("sf6punish_20261217_120000_b.json", True)):
+                    path = os.path.join(td, name)
+                    read_exchange(read_exchange(Sim()), cont=700, press=True).save(path)
+                    sp.analyze(path, CFG, framedata={}, learned=db)
+                    self.assertEqual(name in db.files, learned, name)   # 12:00 より前の記録は実測に取り込まない
+                    self.assertEqual(db.read_conts(10), {640: {700: (1, "cancel")}} if learned else {})
+        finally:
+            sp.GAME_PATCH = old
 
 
 if __name__ == "__main__":

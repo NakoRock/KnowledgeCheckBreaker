@@ -1,4 +1,4 @@
-# ed|52|f2f9bb06
+# ed|55|fe2333c2
 Standing Light Punch
 Standing Light Kick
 Standing Medium Punch
@@ -36,12 +36,15 @@ L Psycho Blitz
 M Psycho Blitz
 H Psycho Blitz
 OD Psycho Blitz
-L Psycho Flicker
-L Psycho Flicker (Charged)
-M Psycho Flicker
-M Psycho Flicker (Charged)
-H Psycho Flicker
-H Psycho Flicker (Charged)
+L Psycho Flicker(Lv1)
+L Psycho Flicker(Lv2)
+L Psycho Flicker(Lv3)
+M Psycho Flicker(Lv1)
+M Psycho Flicker(Lv2)
+M Psycho Flicker(Lv3)
+H Psycho Flicker(Lv1)
+H Psycho Flicker(Lv2)
+H Psycho Flicker(Lv3)
 OD Psycho Flicker
 Kill Switch Break
 Kill Switch Chaser

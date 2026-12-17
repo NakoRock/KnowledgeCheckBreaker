@@ -1092,6 +1092,9 @@ LEARN_MAX_FRAMES = 120
 LEARN_MAX_REACH = {"strike": 8.0, "throw": 2.5}
 LEARN_MAX_SHOT_REACH = 20.0  # 飛び道具は画面端まで届くので別枠
 LEARN_PROFILE_FRAMES = 15  # 発生から何フレーム分、先端の位置を記録するか
+# 今の公式データが対応しているキャラクター調整（YYYYMMDD）と、その調整が配信された時刻（記録のファイル名の日時と同じ形）。
+# これより前に保存された記録は調整前のものとして、実測（LearnedDB）に混ぜない。調整前の実測は退避して使わない
+GAME_PATCH = ("20261217", "20261217_120000")
 LEARNED_DB_VERSION = 5  # 計測方法を直したら上げる（古い実測データは捨てて、残っている記録から作り直す）。5: 全体F（totals）を追加
 
 
@@ -1305,6 +1308,7 @@ class LearnedDB:
         # キャラID → {技ID X: {技ID Y: {"n": 回数, "k": "cancel"/"tc"}}}（X をガードさせてから Y に続けて打ち返しを潰せた連携。読み合いの判定用）
         self.reads: dict = {}
         self.read_files: list = []
+        self.patch = ""   # この実測が対応しているキャラクター調整（GAME_PATCH[0]）
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
@@ -1317,8 +1321,10 @@ class LearnedDB:
                     self.starts = raw.get("starts") or {}
                     self.reads = raw.get("reads") or {}
                     self.read_files = list(raw.get("read_files") or [])
+                    self.patch = raw.get("patch") or ""
             except (OSError, ValueError):
                 pass
+        self._roll_patch()
 
     def add_replay(self, rep: Replay) -> int:
         key = os.path.basename(rep.path)
@@ -1344,6 +1350,43 @@ class LearnedDB:
                 st.setdefault("s", {})[str(startup)] = st.setdefault("s", {}).get(str(startup), 0) + 1
         self.files.append(key)
         return len(samples)
+
+    def _roll_patch(self) -> None:
+        """実測が今のキャラクター調整より前のものなら、ファイルを退避して実測（発生・全体F・リーチ・連携）を空にする。
+        技名の表と、取り込み済みの記録の一覧は残す（調整前の記録を、これからの実測に取り込まないように）。"""
+        if self.patch == GAME_PATCH[0]:
+            return
+        if self.chars or self.starts or self.reads:
+            if self.path and os.path.exists(self.path):
+                base, ext = os.path.splitext(self.path)
+                try:
+                    shutil.copyfile(self.path, f"{base}.before_{GAME_PATCH[0]}{ext}")
+                except OSError:
+                    pass
+            self.chars, self.starts, self.reads = {}, {}, {}
+        self.patch = GAME_PATCH[0]
+
+    @staticmethod
+    def captured_at(rep: Replay) -> str | None:
+        """記録を保存した日時（YYYYMMDD_HHMMSS）。ファイル名から、無ければ記録の saved_at から。"""
+        m = re.search(r"sf6punish_(\d{8}_\d{6})", os.path.basename(rep.path or ""))
+        if m:
+            return m.group(1)
+        sa = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})", str(rep.info.get("saved_at") or ""))
+        return "".join(sa.groups()[:3]) + "_" + "".join(sa.groups()[3:]) if sa else None
+
+    def is_before_patch(self, rep: Replay) -> bool:
+        """今のキャラクター調整より前に保存された記録か（日時が分からなければ調整後として扱う）。"""
+        at = self.captured_at(rep)
+        return at is not None and at < GAME_PATCH[1]
+
+    def scratch(self) -> "LearnedDB":
+        """保存しない複製（調整前の記録を解析するとき、その試合の実測をこれからの実測に混ぜないため）。"""
+        import copy
+        db = LearnedDB(None)
+        db.files, db.chars, db.names, db.starts = list(self.files), copy.deepcopy(self.chars), copy.deepcopy(self.names), copy.deepcopy(self.starts)
+        db.reads, db.read_files, db.patch = copy.deepcopy(self.reads), list(self.read_files), self.patch
+        return db
 
     def add_names(self, rep: Replay) -> None:
         for side, tag in ((0, "p1"), (1, "p2")):
@@ -1414,8 +1457,8 @@ class LearnedDB:
         """技ID → {kind, startup, reach, profile, resource, cost, n}"""
         out = {}
         for aid, mv in (self.chars.get(str(char_id)) or {}).items():
-            if not mv.get("reach"):
-                continue
+            if not mv.get("reach") or not mv.get("startup"):
+                continue   # 発生をまだ測っていない（キャラクター調整の後、測り直し待ち）
             reaches = sorted(mv["reach"])
             profs = [p for p in mv.get("prof", []) if p]
             profile = []
@@ -1443,7 +1486,8 @@ class LearnedDB:
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"version": LEARNED_DB_VERSION, "files": self.files[-2000:], "chars": self.chars, "names": self.names,
-                       "starts": self.starts, "reads": self.reads, "read_files": self.read_files[-2000:]}, f, ensure_ascii=False)
+                       "starts": self.starts, "reads": self.reads, "read_files": self.read_files[-2000:],
+                       "patch": self.patch}, f, ensure_ascii=False)
         os.replace(tmp, self.path)
 
 
@@ -1761,7 +1805,7 @@ class MoveNamer:
                 if by_cmd and base not in by_cmd:
                     continue
                 # コマンドが一致したら発生Fが測れていなくても決める。（ホールド）などの付かない基本の技を少し優先
-                score = (5 + (0 if "（" in base else 0.5)) if by_cmd else 0
+                score = (5 + (0 if "（" in base or re.search(r"Lv[2-9]", base) else 0.5)) if by_cmd else 0
                 for aid, strength in members:
                     st = self.startups.get(aid)
                     if st is None:
@@ -3861,6 +3905,8 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
     if excluded is None:
         excluded = load_excluded(cfg.get("excluded_moves_file"))
     db = learned if learned is not None else LearnedDB(None)
+    if db.is_before_patch(rep):
+        db = db.scratch()   # キャラクター調整より前の記録: この試合の実測は、これからの実測に混ぜない
     db.add_replay(rep)
     has_boxes = any(f.p[s].get("hurt_x") is not None for f in rep.frames[:: max(1, len(rep.frames) // 200)] for s in (0, 1))
     rounds = split_rounds(rep)

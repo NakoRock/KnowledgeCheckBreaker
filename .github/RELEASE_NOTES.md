@@ -1,5 +1,11 @@
 ## What's new in 1.3.3-beta / 1.3.3-beta の変更点
 
+- **Balance patch of 2026.12.17**: the official frame data is updated for all 32 characters (45 moves changed or added in
+  20 characters, e.g. Zangief's normal throws now start on frame 8, Ryu's High Double Strike is +3 on block,
+  Ed's Psycho Flicker is now Lv1 / Lv2 / Lv3).
+  Measurements from before the patch (startup, total frames, reach, strings) are no longer used: they are moved to
+  `learned_moves.before_20261217.json` and measured again from your new matches. Matches recorded before 12:00 on 2026-12-17
+  (JST, by the time in the file name) are treated as pre-patch: they can still be analyzed, but are not added to the measurements.
 - **New damage cause "Reversal punished"**: a **Punish Counter** taken in the recovery of an invincible move or a counter move
   after it was blocked or whiffed (OD Shoryuken, supers, Drive Reversal, parry-type counters, etc.). Counted separately even when
   it is also "Got punished", so you can tell how much damage your reversals cost you. Which moves are invincible (fully, strike,
@@ -10,6 +16,10 @@
   0F = **Throw tech**, 1-4F = **Slightly delayed tech**, 5F or later = **Delayed tech**.
   A throw pressed after doing something else, or later than 15F, is not treated as a tech.
 
+- **2026.12.17 のキャラクター調整に対応**: 全 32 キャラの公式フレームデータを更新しました（20 キャラで 45 技が変更・追加。
+  ザンギエフの通常投げが発生 8F に、リュウの上段二連撃がガード +3 に、エドのサイコフリッカーが Lv1 / Lv2 / Lv3 に、など）。
+  調整前の実測（発生・全体F・リーチ・連携）は使わず、`learned_moves.before_20261217.json` に退避して、これからの試合で測り直します。
+  2026-12-17 12:00 より前に保存された記録（ファイル名の日時）は調整前の記録として扱い、解析はできますが実測には取り込みません。
 - **新しい被弾の原因「パナし行動を狩られた」**: 無敵技・当て身をガードされた・空振りした硬直に **パニッシュカウンター** を食らった被弾です
   （OD 昇龍拳・SA・ドライブリバーサル・当て身技など）。「確反を取られた」と同じ場面でもこちらに分けて数えるので、
   無敵技を出したことで受けたダメージを切り分けられます。無敵（完全・打撃・投げ・飛び道具・対空）と当て身は、全 32 キャラの公式の備考から読みます。

@@ -1,4 +1,4 @@
-# yasmine|50|7e00227e
+# yasmine|51|6da2ad93
 Standing Light Punch: Magaang na Paglaslas
 Standing Light Kick: Mababang Sipa
 Standing Medium Punch: Pabalik-balik na Paglaslas
@@ -44,6 +44,7 @@ OD L Pangil sa Likuran
 OD M Pangil sa Likuran
 OD H Pangil sa Likuran
 Linya ng Liwanag
+Linya ng Liwanag(Charged)
 SA1 Hiwa ng Kalangitan
 SA3 Pamumukadkad ng Sampaguita
 CA Pamumukadkad ng Sampaguita
