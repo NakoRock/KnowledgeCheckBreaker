@@ -556,6 +556,11 @@ def _got_hit(rep: Replay, prev: dict, cur: dict) -> bool:
     return _act_name(rep, cur) in HIT_ACT_ST and _act_name(rep, prev) not in HIT_ACT_ST
 
 
+def _hit_at(rep: Replay, frames: list, k: int, side: int) -> bool:
+    """frames[k] で side が攻撃を受けたか。掴まれたが投げ抜けした（HOLD → UKEMI）ものは被弾に数えない。"""
+    return _got_hit(rep, frames[k - 1].p[side], frames[k].p[side]) and _teched_at(rep, frames, k, side) is None
+
+
 def _hit_landed(prev_def: dict, cur_def: dict, prev_atk: dict, cur_atk: dict) -> bool:
     """防御側が攻撃側に攻撃を当てたか。"""
     if _gt0(cur_atk.get("hitstun")) and not _gt0(prev_atk.get("hitstun")):
@@ -617,10 +622,10 @@ def _measure_gap(rep: Replay, frames: list, ev: "BlockEvent", def_free: int, pre
     実データでは攻撃判定が出たのと同じフレームに硬直が始まるので、そのフレームを「当たった瞬間」とする。"""
     atk = 1 - defender
     ev.gap_frames = frames[press_at].stage_timer - frames[def_free].stage_timer
-    ev.gap_hit = _got_hit(rep, frames[press_at - 1].p[defender], frames[press_at].p[defender])
+    ev.gap_hit = _hit_at(rep, frames, press_at, defender)
     ev.gap_pressed = any(_is_busy(rep, f.p[defender]) for f in frames[def_free:press_at + 1])
     ev.gap_pressed_any = ev.gap_pressed or any(_act_name(rep, f.p[defender]) in PRESS_ACT_ST for f in frames[def_free:press_at + 1])
-    ev.gap_thrown = ev.gap_hit and any(_act_name(rep, f.p[defender]) == "HOLD" for f in frames[press_at:press_at + 3])
+    ev.gap_thrown = any(_act_name(rep, f.p[defender]) == "HOLD" for f in frames[press_at:press_at + 3])  # 投げ抜けしたものも含む
     ev.next_action = frames[press_at].p[atk].get("action_id")
     ev.gap_contact_st = frames[press_at].stage_timer
     _measure_positions(frames, ev, def_free, press_at, defender)
@@ -715,7 +720,7 @@ def _measure_turn(rep: Replay, frames: list, ev: "BlockEvent", def_free: int, at
             ev.atk_press_state = _act_name(rep, f.p[atk])
         if k > def_free:
             pd, cd, pa, ca = frames[k - 1].p[defender], f.p[defender], frames[k - 1].p[atk], f.p[atk]
-            me_hit = _got_hit(rep, pd, cd)
+            me_hit = _hit_at(rep, frames, k, defender)
             pressed = ev.turn_press_delay is not None
             my_hit = pressed and _hit_landed(pd, cd, pa, ca)
             if me_hit or my_hit:
@@ -3409,8 +3414,10 @@ def damage_cause_label(cause: str) -> str:
     return (DAMAGE_CAUSE_JA if LANG == "ja" else DAMAGE_CAUSE_EN).get(cause, cause)
 
 
-def _my_action_phase(frames: list, k: int, side: int):
-    """frames[k] の直前に side が出していた技の段階（startup / active / recovery / none）と、空振りだったか。"""
+def _my_action_phase(frames: list, k: int, side: int, chain_start: int | None = None):
+    """frames[k] の直前に side が出していた技の段階（startup / active / recovery / none）と、空振りだったか。
+    chain_start: 同じ技の続き（昇龍拳の上昇 → 着地 など、別の動作として記録される）の始まり。そこから見るので、
+    着地の動作だけを見て「攻撃判定がまだ出ていない＝出始め」としない。"""
     prev = frames[k - 1].p[side]
     aid = prev.get("action_id")
     opp = 1 - side
@@ -3418,6 +3425,8 @@ def _my_action_phase(frames: list, k: int, side: int):
     while start > 0 and frames[start - 1].p[side].get("action_id") == aid and \
             (frames[start - 1].p[side].get("action_frame") or 0) <= (frames[start].p[side].get("action_frame") or 0):
         start -= 1
+    if chain_start is not None and 0 <= chain_start < start:
+        start = chain_start
     seen = False
     contact = False
     for j in range(start, k):
@@ -3466,9 +3475,18 @@ def _move_family(internal: str) -> str:
     return "_".join(str(internal or "").upper().split("_")[:2])
 
 
+_METER_RESOURCES = {"OD", "SA1", "SA2", "SA3", "CA"}
+
+
+def _is_meter_move(m: dict) -> bool:
+    """ゲージを使う技か: SA・CA（公式の分類 A。真波掌撃（Lv2）のように表にゲージが書かれていない段階も含む）か OD 技。"""
+    return m.get("cat") == "A" or m.get("resource") in _METER_RESOURCES or bool(re.search(r"(^|\s)OD\s", m.get("name") or ""))
+
+
 def _is_reversal_move(m: dict | None) -> bool:
-    """パナす技か: 当て身、または足元無敵（low）・種類不明（other）以外の無敵（完全・対空・打撃・投げ・飛び道具）がある。"""
-    if not m:
+    """パナす技か: OD 技・SA・CA のうち、当て身か、足元無敵（low）・種類不明（other）以外の無敵（完全・対空・打撃・投げ・飛び道具）
+    がある技。ゲージを使わない必殺技（昇龍拳など）は無敵があっても除く（ドライブリバーサルは呼び出し側で別に扱う）。"""
+    if not m or not _is_meter_move(m):
         return False
     return bool(m.get("counter")) or any(k not in ("low", "other") for k in (m.get("invuln") or []))
 
@@ -3523,10 +3541,12 @@ def _throw_tech_attempt(rep: Replay, frames: list, k: int, side: int, names: dic
     return None
 
 
-def find_damage_events(rep: Replay, frames: list, victim: int, reversal_of=None) -> list:
+def find_damage_events(rep: Replay, frames: list, victim: int, reversal_of=None, name_of=None) -> list:
     """victim が相手の攻撃を食らい始めた場面（コンボの始まり・投げ）。コンボ中の2発目以降・ダウン中の追い打ちは数えない。
     reversal_of(action_id の一覧) = 無敵技・当て身ならその技名（無ければ None）。渡すと、その技の硬直に
     パニッシュカウンターを食らった被弾を「パナし行動を狩られた」（reversal_punished）にする。
+    技名から分からなくても、記録でゲージ（OD・SA）を使い、攻撃判定が出るまでやられ判定・投げられ判定が無かった技も同じに扱う
+    （name_of(action_id) = その技の表示名）。
     ガード明け・起き上がりに出した投げ（投げ抜け）が空振りした後の被弾は、遅らせた F で
     投げ抜け（0F）・微遅らせ投げ抜け（1〜4F）・遅らせグラップ（5F〜）にする。"""
     atk = 1 - victim
@@ -3536,7 +3556,7 @@ def find_damage_events(rep: Replay, frames: list, victim: int, reversal_of=None)
     edge = max((abs(f.p[s].get("posX") or 0) for f in frames for s in (0, 1)), default=0.0)
     for k in range(1, len(frames)):
         pv, cu = frames[k - 1].p, frames[k].p
-        if not _got_hit(rep, pv[victim], cu[victim]):
+        if not _hit_at(rep, frames, k, victim):   # 投げ抜けした投げは被弾ではない
             continue
         if (pv[atk].get("combo_count") or 0) > 0 or _gt0(pv[victim].get("hitstun")):
             continue
@@ -3595,7 +3615,7 @@ def find_damage_events(rep: Replay, frames: list, victim: int, reversal_of=None)
             or any(f.p[atk].get("thr_x") is not None for f in frames[max(0, k - 4):k + 1]))
         if state in LEARN_BUSY:
             ev.my_action = pv[victim].get("action_id")
-            ev.my_phase, ev.my_whiffed = _my_action_phase(frames, k, victim)
+            ev.my_phase, ev.my_whiffed = _my_action_phase(frames, k, victim, _move_chain(rep, frames, k, victim)[1])
         if thrown:
             ev.cause = "throw"
         elif re.match(r"^ATK_CTA(?!_4)", up):
@@ -3637,6 +3657,12 @@ def find_damage_events(rep: Replay, frames: list, victim: int, reversal_of=None)
             # 無敵技・当て身をガードされた・空振りした硬直に、パニッシュカウンターを食らった（パナしを狩られた）
             chain, s0 = _move_chain(rep, frames, k, victim)
             rv = reversal_of(chain)
+            if not rv:
+                # 技名から公式データが引けない・ゲージ技と分からない: 記録のゲージの減りとやられ判定で判定
+                meter, seen = _observed_reversal(frames, s0, victim)
+                if meter and seen:
+                    nm0 = name_of(chain[-1]) if name_of else None
+                    rv = (nm0 or L("ゲージ技", "Meter move")) + L("（ゲージ消費・無敵は記録から判定）", " (meter use and invincibility read from the recording)")
             if rv:
                 ev.reversal_move = rv
                 ev.cause = "reversal_punished"
@@ -3793,6 +3819,590 @@ def damage_summary(damage: list) -> dict:
     return out
 
 
+# ---------------------------------------------------------------------------
+# 密着有利/起き攻め（ガード明け・ジャンプ攻撃ガード後などで投げが届く距離 + ダウン後の起き攻めは距離を問わない）
+# 相手が動けるようになった最初のフレームに、自分が 2F 以上前から動けて、通常投げが届く距離にいる場面。
+# 自分の行動（打撃・遅らせ打撃・投げ・コマンド投げ・ガード／後ろ下がり・バックステップ・ジャンプ）と
+# 相手の行動（ガード・暴れ・無敵技・投げ抜け・遅らせ投げ抜け・ジャンプ・バックステップ・ドライブパリィ）を記録し、
+# 自分の行動からダメージにつながったら成功とする（相性は参考。実際にダメージが出たかで決める）。
+# ---------------------------------------------------------------------------
+
+OKI_MIN_ADV = 2            # 自分がこれ以上先に動ける場面
+OKI_FASTEST = 4            # このゲームの最速技の発生（どのキャラも 4F）。有利 a F なら発生 a + 4 F の技まで重ねられる（同じなら相打ち）
+OKI_ACTION_WINDOW = 10     # 相手が動けるようになってから何 F 以内に始めた行動を、攻めの行動とみなすか
+OKI_OPP_WINDOW = 20        # 相手の行動を見る長さ（相手が動けるようになってから）
+OKI_RESULT_FRAMES = 45     # 攻めの結果（ダメージ）を見る長さ（次の場面・相手がガードした時点が先に来たらそこまで）
+THROW_REACH = 0.8          # 通常投げの投げ判定の先端（キャラの中心から。全キャラ共通。記録に投げがあればそれを使う）
+THROW_HURT = 0.33          # 投げられ判定の前端（キャラの中心から。記録に無いとき）
+OKI_CLOSE_SLACK = 0.05
+OKI_RUSH_ACT = 18          # 技をキャンセルしたドライブラッシュから行動できる最初のフレーム（ラッシュの何 F 目か。記録から実測）
+
+OKI_START_JA = {"guard": "ガード明け", "wakeup": "起き攻め", "jump": "ジャンプ攻撃ガード後", "other": "その他"}
+OKI_START_EN = {"guard": "After block", "wakeup": "Okizeme", "jump": "After blocked jump-in", "other": "Other"}
+OKI_MY_JA = {"strike": "打撃（重ね）", "delay_strike": "遅らせ打撃", "throw": "投げ", "cmd_throw": "コマンド投げ",
+             "wait": "ガード・後ろ下がり", "backstep": "バックステップ", "jump": "ジャンプ", "other": "その他",
+             "early": "早すぎた重ね（相手が起きる前に空振り）"}
+OKI_MY_EN = {"strike": "Meaty strike", "delay_strike": "Delayed strike", "throw": "Throw", "cmd_throw": "Command throw",
+             "wait": "Block / walk back", "backstep": "Backstep", "jump": "Jump", "other": "Other",
+             "early": "Too-early meaty (whiffed before they woke up)"}
+OKI_OPP_JA = {"guard": "ガード", "mash": "暴れ", "reversal": "無敵技", "tech": "投げ抜け", "delay_tech": "遅らせ投げ抜け",
+              "jump": "ジャンプ", "backstep": "バックステップ", "parry": "ドライブパリィ", "other": "その他"}
+OKI_OPP_EN = {"guard": "Block", "mash": "Mash", "reversal": "Invincible move", "tech": "Throw tech", "delay_tech": "Delayed tech",
+              "jump": "Jump", "backstep": "Backstep", "parry": "Drive Parry", "other": "Other"}
+OKI_HIT_JA = {"reversal": "相手の無敵技", "delay_mashed": "遅らせ打撃に暴れが勝った", "early": "重ねが早すぎた", "other": "その他"}
+OKI_HIT_EN = {"reversal": "Opponent's invincible move", "delay_mashed": "Their mash beat your delayed strike",
+              "early": "Meaty too early", "other": "Other"}
+OKI_MY_ORDER = ("strike", "delay_strike", "throw", "cmd_throw", "wait", "backstep", "jump", "early", "other")
+OKI_OPP_ORDER = ("guard", "mash", "reversal", "tech", "delay_tech", "jump", "backstep", "parry", "other")
+# 参考: 自分の行動が勝てる相手の行動（中段の打撃はしゃがみガードにも勝つ）
+OKI_BEATS = {"strike": {"mash", "jump", "backstep"}, "delay_strike": {"backstep", "delay_tech"},
+             "throw": {"guard", "parry", "mash"}, "cmd_throw": {"guard", "parry", "mash", "tech", "delay_tech"},
+             "wait": {"reversal", "tech", "delay_tech", "parry"}, "backstep": {"tech", "delay_tech"}, "jump": {"tech"}}
+_OKI_MOVE_RE = re.compile(r"^(BAS_DASH_F|ATK_CTA_(RUSH|DASH))")   # 前ダッシュ・ドライブラッシュ（移動。その後の行動を見る）
+_OKI_STEP_RE = re.compile(r"^(BAS_DASH_[FB]|ATK_CTA_(RUSH|DASH))")   # 動けるようになったフレームをさかのぼるときに通り抜ける移動（バックステップも）
+_OKI_STEP_ST = ("DASH", "KDASH", "NOKI")
+_CROUCH_GUARD_RE = re.compile(r"(_CRH(_|$)|(^|_)[DG]RD_[CD])")   # DRD_C* / DRD_D* = しゃがみガード、DRD_H*/M*/L*/STD_* = 立ちガード
+_CROUCH_ST = {"SIT", "SITD", "SIT_TURN", "DUCK_WALK"}
+_STAND_ST = {"STAND", "FOOTWORK", "STAND_TURN", "WALK", "NIJI"}
+_OKI_STUN_ST = {"DAMAGE", "HOLD", "SLEEP", "GETUP"}
+
+
+@dataclass
+class OkiEvent:
+    round: int
+    stage_timer: int              # 相手が動けるようになった最初のフレーム
+    round_timer: int | None
+    start: str                    # guard / wakeup / jump / other（OKI_START_JA のキー）
+    advantage: int | None         # 自分が何 F 先に動けたか（早すぎた重ねはマイナス = 相手が先に動けた）
+    jump_st: int                  # ▶ で移動する場面（自分が動けるようになったフレーム）
+    distance: float | None = None
+    close: bool = True            # 通常投げが届く距離だったか（起き攻めは届かなくても記録する）
+    my_action: str = "wait"       # OKI_MY_JA のキー
+    my_move: object = None        # action_id
+    my_move_name: str | None = None
+    my_delay: int | None = None   # 行動を始めた F（相手が動ける最初のフレームを 0 として。負 = それより前）
+    arrival: int | None = None    # 打撃が届いた F（同じ基準。相手の最速技は +OKI_FASTEST-1 F に当たる）
+    opp_action: str = "guard"     # OKI_OPP_JA のキー
+    opp_move: object = None
+    opp_move_name: str | None = None
+    opp_delay: int | None = None  # 相手が行動を始めた F（同じ基準）
+    posture: str | None = None    # stand / crouch（相手の構え。ガードしていればガードの姿勢）
+    invuln_ok: bool | None = None # 相手の無敵技の無敵が、自分の行動に効く種類だったか
+    overhead: bool = False        # しゃがみガードしていた相手に打撃が通った（中段）
+    opp_observed: bool = False    # 相手の無敵技を、技名ではなく記録（ゲージの減り・やられ判定）から判定した
+    result: str = "fail"          # success / fail / hit（攻め中に自分が被弾した）
+    damage: int | None = None     # 与えた（hit なら受けた）ダメージ
+    trade: bool = False
+    hit_reason: str | None = None # OKI_HIT_JA のキー
+    hit_move: object = None
+    hit_move_name: str | None = None
+
+
+def oki_label(table: str, key) -> str:
+    t = {"start": (OKI_START_JA, OKI_START_EN), "my": (OKI_MY_JA, OKI_MY_EN), "opp": (OKI_OPP_JA, OKI_OPP_EN),
+         "hit": (OKI_HIT_JA, OKI_HIT_EN)}[table]
+    return (t[0] if LANG == "ja" else t[1]).get(key, str(key))
+
+
+def _airborne(rep: Replay, p: dict) -> bool:
+    return (p.get("posY") or 0) > 0.05 or (_act_name(rep, p) or "") in _AIR_ACT_ST
+
+
+def _invuln_kinds(m: dict | None) -> set:
+    """技の無敵の種類（足元無敵・種類不明を除く）。当て身は counter。"""
+    if not m:
+        return set()
+    out = {k for k in (m.get("invuln") or []) if k not in ("low", "other")}
+    return out | ({"counter"} if m.get("counter") else set())
+
+
+def _invuln_beats(kinds: set, my_action: str, shot: bool) -> bool | None:
+    """相手の無敵技の無敵が、自分の行動に効くか（ガード・バックステップなど攻撃していない行動は None）。"""
+    if my_action in ("strike", "delay_strike"):
+        need = {"full", "projectile"} if shot else {"full", "strike", "counter"}
+    elif my_action == "jump":
+        need = {"full", "strike", "anti_air", "counter"}
+    elif my_action in ("throw", "cmd_throw"):
+        need = {"full", "throw"}
+    else:
+        return None
+    return bool(kinds & need)
+
+
+def throw_reach_of(rep: Replay, side: int) -> float:
+    """この記録で side が出した通常投げの、投げ判定の先端（キャラの中心から）。投げていなければ全キャラ共通の値。"""
+    names = _move_names(rep, side)
+    best = None
+    for f in rep.frames:
+        p, o = f.p[side], f.p[1 - side]
+        if p.get("thr_x") is None or str(names.get(p.get("action_id"), "")).upper() != "NGS":
+            continue
+        x, ox = p.get("posX"), o.get("posX")
+        if x is None or ox is None:
+            continue
+        r = (1 if ox >= x else -1) * (p["thr_x"] - x)
+        if 0 < r < 2.0:
+            best = r if best is None else max(best, r)
+    return best if best is not None else THROW_REACH
+
+
+def _oki_start(rep: Replay, frames: list, k: int, opp: int, me: int) -> str | None:
+    """frames[k] が、相手がガード硬直・被弾・起き上がりから動けるようになった最初のフレームならその種類。"""
+    pp, cp = frames[k - 1].p[opp], frames[k].p[opp]
+    pst, cst = _act_name(rep, pp) or "", _act_name(rep, cp) or ""
+    if pst in ("GETUP", "SLEEP") and cst not in ("GETUP", "SLEEP"):
+        return "wakeup"
+    if _gt0(pp.get("hitstop")) or (pp.get("posY") or 0) > 0.05:
+        return None
+    if (pp.get("blockstun") or 0) == 1:
+        j = k - 1   # このガード硬直を始めた攻撃（ジャンプ攻撃か）
+        while j > 0 and (frames[j - 1].p[opp].get("blockstun") or 0) >= (frames[j].p[opp].get("blockstun") or 0) > 0:
+            j -= 1
+        return "jump" if (frames[j].p[me].get("posY") or 0) > 0.05 else "guard"
+    if (pp.get("hitstun") or 0) == 1 and not _gt0(cp.get("hitstun")) and cst not in _OKI_STUN_ST and (cp.get("posY") or 0) <= 0.05:
+        return "other"
+    return None
+
+
+def _oki_ready(rep: Replay, frames: list, k: int, side: int, why: dict | None = None) -> int | None:
+    """frames[k] より前に side が自由に動けるようになった最初のフレーム（その後に出した技・ダッシュ・ジャンプの前）。
+    技の硬直・ガード硬直・被弾中から（キャンセルで）続けていたら None。
+    さかのぼった技・ジャンプが相手に当たった・ガードされた（この場面を作った攻撃）なら、その後に動けるようになったのではないので None。"""
+    names = _move_names(rep, side)
+    opp = 1 - side
+
+    def touched(a: int) -> bool:   # frames[a:k] の間に、相手がガード・被弾し始めたか
+        return any(_contact(rep, frames[t - 1].p[opp], frames[t].p[opp]) for t in range(max(1, a), k))
+
+    def dealt(a: int) -> bool:   # frames[a:k] の間に相手の体力が減った・コンボ数が増えた（コンボ中の追撃も含む）
+        hp0 = frames[a - 1].p[opp].get("hp") if a > 0 else None
+        c0 = frames[a - 1].p[side].get("combo_count") or 0 if a > 0 else 0
+        for t in range(max(1, a), k):
+            hp = frames[t].p[opp].get("hp")
+            if hp0 is not None and hp is not None and hp < hp0:
+                return True
+            if (frames[t].p[side].get("combo_count") or 0) > c0:
+                return True
+        return touched(a)
+
+    def spent(a: int) -> bool:   # frames[a:k] の技の攻撃（投げ）判定が、相手が動ける前に出て消えた（起き上がりの前に空振りした）
+        box = lambda t: frames[t].p[side].get("atk_x") is not None or frames[t].p[side].get("thr_x") is not None
+        if not any(box(t) for t in range(a, k)) or (k < len(frames) and box(k)):
+            return False
+        aid = frames[k - 1].p[side].get("action_id")
+        for t in range(k + 1, min(len(frames), k + 90)):   # 同じ技の攻撃判定がまた出る（多段・相手の SA の暗転で止まっていた）なら出し終えていない
+            if frames[t].p[side].get("action_id") != aid or _got_hit(rep, frames[t - 1].p[side], frames[t].p[side]):
+                break
+            if box(t):
+                return False
+        return True
+    why = why if why is not None else {}
+    j = k - 1
+    nxt = None   # さかのぼった1つ後の行動を始めたフレーム
+    for _ in range(8):
+        if j < 0:
+            return None
+        first = j == k - 1   # 相手が動ける直前に出していた技・ジャンプ
+        p = frames[j].p[side]
+        if _free(rep, p):
+            first_free = nxt is None   # さかのぼり始めて最初の「動ける」区間
+            while j > 0 and _free(rep, frames[j - 1].p[side]):
+                j -= 1
+            q = frames[j - 1].p[side] if j > 0 else None
+            qs = (_act_name(rep, q) or "") if q else ""
+            if first_free and q is not None and qs in LEARN_BUSY and k - j < OKI_MIN_ADV:
+                # 相手が起きる直前まで技を出していて、その攻撃判定は起きる前に消えた（重ねが早すぎて有利を使い切った）
+                _, s0 = _move_chain(rep, frames, j, side)
+                if s0 > 0 and spent(s0) and not dealt(s0):
+                    why["early"] = s0
+                    return None
+            if q is None or not (qs in _OKI_STEP_ST or _OKI_STEP_RE.match(str(names.get(q.get("action_id"), "")).upper())):
+                return j
+            j -= 1   # その前に前ダッシュ・ドライブラッシュ・バックステップで動いていた: それを始める前から動けた
+            continue
+        st = _act_name(rep, p) or ""
+        nm = str(names.get(p.get("action_id"), "")).upper()
+        if _airborne(rep, p) or st in ("JUMP_LAND", "NIJI"):
+            while j > 0 and (_airborne(rep, frames[j - 1].p[side]) or (_act_name(rep, frames[j - 1].p[side]) or "") in ("JUMP_LAND", "NIJI")):
+                j -= 1
+            if touched(j) or spent(j):
+                if first and not dealt(j):
+                    why["early"] = j   # 相手が起きる前に空振りして、まだ着地していない
+                return None
+            j -= 1
+            continue
+        if st in _OKI_STEP_ST or st == "PARRY" or _OKI_STEP_RE.match(nm) or st in LEARN_BUSY or st == "CATCH":
+            _, s0 = _move_chain(rep, frames, j + 1, side)
+            if s0 <= 0 or touched(s0) or spent(s0):
+                if first and s0 > 0 and st in LEARN_BUSY and not dealt(s0):
+                    why["early"] = s0   # 相手が起きる前に攻撃を出し終えて、まだ硬直中（重ねが早すぎた）
+                return None
+            j = s0 - 1
+            q = frames[j].p[side]
+            qn = str(names.get(q.get("action_id"), "")).upper()
+            if ((_act_name(rep, q) or "") in LEARN_BUSY or _act_name(rep, q) == "CATCH") and not _OKI_STEP_RE.match(qn):
+                # 前の技の硬直の最後のフレームの次に出した（動けるようになった最初のフレームに押した）なら、そこから動けた
+                # （昇龍拳でダウンさせて、着地の硬直が切れた瞬間に前ダッシュ、なども同じ）
+                if _finished(q):
+                    return s0
+                if re.match(r"^ATK_CTA_(RUSH|DASH)", nm):
+                    # 技をキャンセルしたドライブラッシュ: ラッシュから行動できる最初のフレームから動けた（その前に次の行動を出していればそこ）
+                    # 相手のガード硬直が切れてもまだラッシュ中なら、その後に出した技は遅らせ打撃・投げなどとして記録する
+                    r = s0 + OKI_RUSH_ACT
+                    return min(r, nxt - 1) if nxt is not None else r
+                # 終わる前に出した = キャンセル。前の技も続けて調べる（相手に当たって・ガードされていればコンボ・連携の途中なので None）
+            nxt = s0
+            continue
+        return None
+    return None
+
+
+def _oki_close(frames: list, k: int, me: int, reach: float) -> tuple:
+    """(通常投げが届くか, 中心間の距離)。"""
+    p, o = frames[k].p[me], frames[k].p[1 - me]
+    x, ox = p.get("posX"), o.get("posX")
+    if x is None or ox is None:
+        return False, None
+    tw = 1 if ox >= x else -1
+    th = o.get("thurt_x")
+    d = tw * (th - x) if th is not None else abs(ox - x) - THROW_HURT
+    return d <= reach + OKI_CLOSE_SLACK, abs(ox - x)
+
+
+def _oki_my_action(rep: Replay, frames: list, ready: int, k: int, me: int) -> tuple:
+    """自分の攻めの行動 (種類, 始めたフレーム, action_id)。前ダッシュ・ドライブラッシュはその後の行動を見る。"""
+    names = _move_names(rep, me)
+    mov = None
+    other = None
+    limit = k + OKI_ACTION_WINDOW   # 前ダッシュ・ドライブラッシュ中は、その終わりから OKI_ACTION_WINDOW F まで延ばす
+    i = ready
+    while i < min(len(frames) - 1, limit, k + OKI_RESULT_FRAMES):
+        i += 1
+        p, pp = frames[i].p[me], frames[i - 1].p[me]
+        if _contact(rep, pp, p):
+            break   # 何かする前に攻撃を受けた・ガードした
+        if _free(rep, p):
+            continue
+        aid = p.get("action_id")
+        st = _act_name(rep, p) or ""
+        nm = str(names.get(aid, "")).upper()
+        if mov is not None and aid == mov:
+            limit = max(limit, i + OKI_ACTION_WINDOW)
+            continue
+        if _airborne(rep, p):
+            return "jump", i, aid
+        if nm.startswith("BAS_DASH_B"):
+            return "backstep", i, aid
+        if st in ("DASH", "KDASH") or _OKI_MOVE_RE.match(nm):
+            mov = aid
+            limit = max(limit, i + OKI_ACTION_WINDOW)
+            continue
+        if st == "PARRY":
+            other = other or ("other", i, aid)
+            mov = aid
+            continue
+        if st in LEARN_BUSY or st == "CATCH":
+            if nm == "NGS":
+                return "throw", i, aid
+            if not nm.startswith("ATK_CTA"):   # インパクトは打撃
+                lead = False   # 攻撃判定を出さずに別の技へ移った（奮迅脚 → 派生 など: 移動として、派生の技を見る）
+                for j in range(i, min(len(frames), i + 60)):
+                    q = frames[j].p[me]
+                    qa = q.get("action_id")
+                    if qa != aid and not (names.get(qa) and names.get(aid) and _same_move_phase(names[aid], names[qa])):
+                        lead = (_act_name(rep, q) or "") in LEARN_BUSY or _act_name(rep, q) == "CATCH"
+                        break   # 別の技に移った（その技の投げ判定ではない）
+                    if q.get("atk_x") is not None or q.get("shot_x") is not None and frames[j - 1].p[me].get("shot_x") is None:
+                        break
+                    if q.get("thr_x") is not None:
+                        return "cmd_throw", i, aid
+                    if j > i and _got_hit(rep, frames[j - 1].p[me], q):
+                        break
+                if lead:
+                    mov = aid
+                    limit = max(limit, i + OKI_ACTION_WINDOW)
+                    continue
+            return "strike", i, aid
+        other = other or ("other", i, aid)
+    return other or ("wait", None, None)
+
+
+def _oki_arrival(rep: Replay, frames: list, i: int, k: int, me: int, est: int | None) -> tuple:
+    """打撃が届いたフレーム（k からの F）と、飛び道具だったか。攻撃判定が出なかったら発生 est から見積もる。"""
+    opp = 1 - me
+    shot0 = frames[i - 1].p[me].get("shot_x") is not None
+    first_atk = first_shot = contact = None
+    for j in range(i, min(len(frames), i + 60)):
+        p = frames[j].p[me]
+        if first_atk is None and p.get("atk_x") is not None:
+            first_atk = j
+            break
+        if first_shot is None and p.get("shot_x") is not None and not shot0:
+            first_shot = j
+        if contact is None and first_shot is not None and _contact(rep, frames[j - 1].p[opp], frames[j].p[opp]):
+            contact = j
+            break
+        if _got_hit(rep, frames[j - 1].p[me], p):
+            break
+    if first_atk is not None:
+        return first_atk - k, False
+    if contact is not None:
+        return contact - k, True
+    if first_shot is not None:
+        return first_shot - k, True
+    return ((i + est - 1 - k) if est else None), False
+
+
+def _guard_posture(rep: Replay, p: dict, names: dict) -> str | None:
+    st = _act_name(rep, p) or ""
+    if st == "DEF":
+        return "crouch" if _CROUCH_GUARD_RE.search(str(names.get(p.get("action_id"), "")).upper()) else "stand"
+    if st in _CROUCH_ST:
+        return "crouch"
+    if st in _STAND_ST:
+        return "stand"
+    return None
+
+
+def _observed_reversal(frames: list, j: int, side: int) -> tuple:
+    """frames[j] で出した技の (ゲージを使ったか, 無敵の種類)。記録のドライブ・SA ゲージの減りと、攻撃判定が出るまでのやられ判定の有無から。
+    技名から公式データが引けないときに使う。やられ判定を記録していない記録では無敵は分からない（空）。"""
+    meter = False
+    for t in range(max(1, j), min(len(frames), j + 3)):
+        a, b = frames[t - 1].p[side], frames[t].p[side]
+        if a.get("drive") is not None and b.get("drive") is not None and a["drive"] - b["drive"] >= OD_COST * 0.9:
+            meter = True
+        if a.get("super") is not None and b.get("super") is not None and a["super"] - b["super"] >= 9000:
+            meter = True
+    if not any(f.p[side].get("hurt_x") is not None for f in frames[max(0, j - 120):j + 60]):
+        return meter, set()
+    first = next((t for t in range(j, min(len(frames), j + 30))
+                  if frames[t].p[side].get("atk_x") is not None or frames[t].p[side].get("shot_x") is not None), None)
+    if first is None or first <= j:
+        return meter, set()
+    win = range(j, first)
+    strike = all(frames[t].p[side].get("hurt_x") is None for t in win)
+    throw = all(frames[t].p[side].get("thurt_x") is None for t in win)
+    return meter, ({"full"} if strike and throw else {"strike"} if strike else {"throw"} if throw else set())
+
+
+def _oki_opp_action(rep: Replay, frames: list, k: int, opp: int, end: int, fd_of) -> tuple:
+    """相手の行動 (種類, 始めたフレーム, action_id, 無敵の種類)。何もせずにガード（または攻撃を受けた）なら guard。"""
+    names = _move_names(rep, opp)
+    for j in range(k, min(len(frames), end, k + OKI_OPP_WINDOW)):
+        p, pp = frames[j].p[opp], frames[j - 1].p[opp]
+        if (_act_name(rep, p) or "") == "PARRY" and (_act_name(rep, pp) or "") != "PARRY":
+            return "parry", j, p.get("action_id"), set()   # 起き上がりにドライブパリィ（受け止めた瞬間もガード扱いにしない）
+        if _contact(rep, pp, p) or (_act_name(rep, p) or "") == "HOLD":
+            break
+        aid = p.get("action_id")
+        if j > k and aid == pp.get("action_id") and not _restarted(pp, p):
+            continue
+        st = _act_name(rep, p) or ""
+        nm = str(names.get(aid, "")).upper()
+        if _free(rep, p) or st == "DEF" or st in _OKI_STUN_ST:
+            continue
+        if _airborne(rep, p):
+            return "jump", j, aid, set()
+        if nm.startswith("BAS_DASH_B"):
+            return "backstep", j, aid, set()
+        if st == "PARRY" or "PARRY" in nm:
+            return "parry", j, aid, set()
+        if nm == "NGS":
+            return ("tech" if j == k else "delay_tech"), j, aid, set()
+        if st in LEARN_BUSY or st == "CATCH":
+            if nm.startswith("ATK_CTA_4"):
+                return "reversal", j, aid, {"full"}   # ドライブリバーサル
+            if _OKI_MOVE_RE.match(nm):
+                return "other", j, aid, set()
+            m = fd_of(aid) if fd_of else None
+            # 無敵技はパナしと同じ条件（無敵・当て身のある OD 技・SA・CA）。ゲージを使わない必殺技（昇龍拳など）は暴れ
+            kinds = _invuln_kinds(m) if _is_reversal_move(m) else set()
+            if not kinds and not (m and _is_meter_move(m)):
+                # 技名から公式データが引けない・ゲージ技と分からない: 記録のゲージの減りとやられ判定で判定
+                meter, seen = _observed_reversal(frames, j, opp)
+                if meter and seen:
+                    return "reversal", j, aid, seen | {"observed"}
+            return ("reversal" if kinds else "mash"), j, aid, kinds
+        return "other", j, aid, set()
+    return "guard", None, None, set()
+
+
+def _teched_at(rep: Replay, frames: list, t: int, side: int) -> int | None:
+    """frames[t] で side が投げられた（HOLD）あと、投げ抜け（UKEMI）になったらそのフレーム。投げが決まったら None。"""
+    for u in range(t, min(len(frames), t + 20)):
+        st = _act_name(rep, frames[u].p[side]) or ""
+        if st == "UKEMI":
+            return u
+        if st != "HOLD":
+            return None
+    return None
+
+
+def _combo_possible(frames: list, ready: int, adv: int, me: int, options: list) -> bool:
+    """相手ののけぞりが切れる前に（有利 adv F 以内の発生で）届く、ゲージを使わない打撃を持っていたか（コンボがつながる有利）。"""
+    for o in options or ():
+        if o.kind == "throw" or o.resource is not None or not 0 < o.startup <= adv:
+            continue
+        if _reaches(o, frames, ready, min(len(frames) - 1, ready + o.startup - 1), me):
+            return True
+    return False
+
+
+def _dealt_damage(rep: Replay, frames: list, t: int, dealer: int, victim: int) -> int | None:
+    """frames[t] で始まった被弾（コンボ・投げ）のダメージ。体力の減り（コンボが終わるまで）と combo_damage の大きい方。"""
+    hp0 = frames[t - 1].p[victim].get("hp")
+    low = hp0
+    for f in frames[t:min(len(frames), t + 300)]:
+        v = f.p[victim]
+        if v.get("hp") is not None and low is not None:
+            low = min(low, v["hp"])
+        if f is not frames[t] and not _gt0(v.get("hitstun")) and (_act_name(rep, v) or "") not in ("DAMAGE", "HOLD", "SLEEP") \
+                and (f.p[dealer].get("combo_count") or 0) == 0:
+            break
+    hp_d = (hp0 - low) if hp0 is not None and low is not None else 0
+    return max(hp_d, _combo_damage(frames, t, dealer, victim) or 0) or None
+
+
+def find_oki_events(rep: Replay, frames: list, me: int, fd_of=None, startup_of=None, reach: float = THROW_REACH,
+                    options: list | None = None) -> list:
+    """密着有利/起き攻めの場面（OkiEvent）。fd_of(相手の action_id) = 相手の技の公式データ（無敵の種類を読む）。
+    startup_of(自分の action_id) = 自分の技の発生（攻撃判定が出る前に潰されたときの見積もり用）。
+    options = 自分の技（PunishOption）。攻撃を当てた後（ダウンなし）で、その有利で届く技があった（コンボがつながる）場面は数えない。"""
+    opp = 1 - me
+    opp_names = _move_names(rep, opp)
+    scenes = []
+    for k in range(1, len(frames)):
+        start = _oki_start(rep, frames, k, opp, me)
+        if not start:
+            continue
+        why = {}
+        ready = _oki_ready(rep, frames, k, me, why)
+        if ready is None and start == "wakeup" and why.get("early") is not None:
+            # 起き攻めで、相手が起きる前に技を出し終えてまだ硬直中だった（重ねが早すぎた）
+            close, dist = _oki_close(frames, k, me, reach)
+            scenes.append((k, start, why["early"], dist, close, True))
+            continue
+        if ready is None or k - ready < OKI_MIN_ADV:
+            continue
+        close, dist = _oki_close(frames, k, me, reach)
+        if not close and start != "wakeup":
+            continue   # ダウン後の起き攻め（追撃）は投げが届かない距離でも記録する
+        if start == "other" and k - ready >= OKI_FASTEST and _combo_possible(frames, ready, k - ready, me, options):
+            continue   # コンボがつながる有利（読み合いではない）
+        scenes.append((k, start, ready, dist, close, False))
+    out = []
+    for n, (k, start, ready, dist, close, early) in enumerate(scenes):
+        end = min(len(frames), k + OKI_RESULT_FRAMES, scenes[n + 1][0] if n + 1 < len(scenes) else len(frames))
+        f = frames[k]
+        ev = OkiEvent(round=f.round, stage_timer=f.stage_timer, round_timer=f.round_timer, start=start,
+                      advantage=k - ready, jump_st=frames[ready].stage_timer, distance=dist, close=close)
+        if early:   # ready = 早すぎた技を出したフレーム。有利は硬直が切れたフレームから（マイナス）
+            q = frames[k].p[me]
+            mf, af = q.get("margin_frame"), q.get("action_frame")
+            if mf is not None and af is not None and mf > af and not _free(rep, q):
+                ev.advantage = -(mf - af)   # 技の残りの硬直（途中で反撃されても分かる）
+            else:   # 技の硬直が切れたフレームから（相手が起きる直前に切れていればプラス）
+                free_at = next((t for t in range(ready + 1, min(len(frames), k + 90)) if _free(rep, frames[t].p[me])), None)
+                ev.advantage = (k - free_at) if free_at is not None else None
+            kind, i, aid = "early", ready, frames[ready].p[me].get("action_id")
+        else:
+            kind, i, aid = _oki_my_action(rep, frames, ready, k, me)
+        ev.my_action, ev.my_move = kind, aid
+        ev.my_delay = (i - k) if i is not None else None
+        shot = False
+        if kind == "strike":
+            est = startup_of(aid) if startup_of and aid is not None else None
+            ev.arrival, shot = _oki_arrival(rep, frames, i, k, me, est)
+            if ev.arrival is not None and ev.arrival > OKI_FASTEST - 1:
+                ev.my_action = "delay_strike"
+        okind, j, oaid, kinds = _oki_opp_action(rep, frames, k, opp, end, fd_of)
+        ev.opp_action, ev.opp_move = okind, oaid
+        ev.opp_delay = (j - k) if j is not None else None
+        if okind == "reversal":
+            ev.opp_observed = "observed" in kinds
+            ev.invuln_ok = _invuln_beats(kinds - {"observed"}, ev.my_action, shot)
+        # 結果: どちらが先にダメージを受けたか
+        s = min(k, i) if i is not None else k
+        hit_at = look_block = None
+        for t in range(max(1, s), end):
+            oh = _got_hit(rep, frames[t - 1].p[opp], frames[t].p[opp])
+            mh = _got_hit(rep, frames[t - 1].p[me], frames[t].p[me])
+            if not oh and not mh and t >= k and _gt0(frames[t].p[opp].get("blockstun")) and not _gt0(frames[t - 1].p[opp].get("blockstun")):
+                look_block = t
+                break   # 攻めをガードされた: この場面の攻めはここで終わり（その後は別の場面）
+            if oh and not mh and (u := _teched_at(rep, frames, t, opp)) is not None:
+                # 投げを掴んだが投げ抜けされた: ダメージなし。抜けの入力は UKEMI の約 3F 前（投げボタンが見えていればそちら）
+                if ev.opp_action not in ("tech", "delay_tech"):
+                    d = max(0, u - 3 - k)
+                    ev.opp_action, ev.opp_move, ev.opp_delay = ("tech" if d == 0 else "delay_tech"), None, d
+                hit_at = t
+                break
+            if mh and not oh and _teched_at(rep, frames, t, me) is not None:
+                hit_at = t   # 相手の投げを投げ抜けした: どちらもダメージなし
+                break
+            if oh:
+                ev.result, ev.trade, hit_at = "success", mh, t
+                ev.damage = _dealt_damage(rep, frames, t, me, opp)
+                break
+            if mh:
+                ev.result, hit_at = "hit", t
+                ev.damage = _dealt_damage(rep, frames, t, opp, me)
+                ev.hit_move = frames[t].p[opp].get("action_id")
+                if okind == "reversal":
+                    ev.hit_reason = "reversal"
+                elif ev.my_action == "early":
+                    ev.hit_reason = "early"
+                elif ev.my_action == "delay_strike" and okind in ("mash", "tech", "delay_tech"):
+                    ev.hit_reason = "delay_mashed"
+                else:
+                    ev.hit_reason = "other"
+                break
+        # 相手の構え: 攻撃が届いた（ダメージ・ガードの）直前。無ければ相手が動けるようになってから少し後
+        look = (hit_at if hit_at is not None else look_block if look_block is not None else
+                (k + ev.arrival if ev.arrival is not None and 0 <= ev.arrival < end - k else min(end, len(frames)) - 1))
+        for t in range(min(look, len(frames) - 1), k - 1, -1):
+            pst = _guard_posture(rep, frames[t].p[opp], opp_names)
+            if pst:
+                ev.posture = pst
+                break
+        if ev.result == "success" and ev.my_action in ("strike", "delay_strike") and okind == "guard":
+            for t in range(min(hit_at, len(frames) - 1), k - 1, -1):
+                p = frames[t].p[opp]
+                if (_act_name(rep, p) or "") == "DEF" and t < hit_at:
+                    ev.overhead = _guard_posture(rep, p, opp_names) == "crouch"
+                    break
+        out.append(ev)
+    return out
+
+
+def oki_summary(events: list) -> dict:
+    """自分の行動ごとの成功数・失敗したときの相手の行動、相手の行動・構えの内訳、攻め中の被弾。"""
+    by_my: dict = {}
+    opp: dict = {}
+    posture = {"stand": 0, "crouch": 0}
+    hits: dict = {}
+    for e in events:
+        g = by_my.setdefault(e.my_action, {"n": 0, "ok": 0, "hit": 0, "fail_opp": {}, "opp": {}})
+        g["n"] += 1
+        g["opp"][e.opp_action] = g["opp"].get(e.opp_action, 0) + 1
+        if e.result == "success":
+            g["ok"] += 1
+        else:
+            g["fail_opp"][e.opp_action] = g["fail_opp"].get(e.opp_action, 0) + 1
+            if e.result == "hit":
+                g["hit"] += 1
+        opp[e.opp_action] = opp.get(e.opp_action, 0) + 1
+        if e.opp_action == "guard" and e.posture in posture:
+            posture[e.posture] += 1
+        if e.result == "hit":
+            h = hits.setdefault(e.hit_reason or "other", {"n": 0, "damage": 0})
+            h["n"] += 1
+            h["damage"] += e.damage or 0
+    return {"count": len(events), "ok": sum(e.result == "success" for e in events), "by_my": by_my, "opp": opp,
+            "posture": posture, "hits": hits, "dealt": sum(e.damage or 0 for e in events if e.result == "success")}
+
+
 def load_excluded(path: str | None) -> dict:
     """キャラID(str) → 反撃に使わない技名の集合。"""
     try:
@@ -3850,6 +4460,7 @@ class SideReport:
     attack_events: list = field(default_factory=list)  # 攻めの反省（自分の攻めのあと被弾した場面）
     damage_events: list = field(default_factory=list)  # 被弾（相手の攻撃を食らい始めた場面）
     reactions: list = field(default_factory=list)      # 見てから反応できた場面（ReactEvent。余裕F が足りない場面も含む）
+    oki_events: list = field(default_factory=list)     # 密着有利/起き攻め（OkiEvent）
 
 
 def collect_hit_table(rep: Replay, rounds: dict, side: int, move_names: dict) -> dict:
@@ -3965,7 +4576,7 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
 
         inv_family = _invuln_families(my_internal, my_namer, fd_my_moves)
 
-        def reversal_of(aids):   # 自分の技（同じ技の続きを含む）のうち、無敵・当て身のある技の名前
+        def reversal_of(aids):   # 自分の技（同じ技の続きを含む）のうち、無敵・当て身のある OD 技・SA・ドライブリバーサルの名前
             for aid in aids:
                 if aid is None:
                     continue
@@ -3983,6 +4594,15 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
         def fd_of(aid):   # 相手の技の公式フレームデータ（技名が分からなければ None）
             off = opp_namer.official(aid) if aid is not None else None
             return fd_opp_moves.get(off) if off else None
+
+        def my_startup_of(aid):   # 自分の技の発生（実測 → 公式）
+            if aid is None:
+                return None
+            if int(aid) in my_startups:
+                return my_startups[int(aid)]
+            m = fd_my_moves.get(my_namer.official(aid) or "")
+            return m.get("startup") if m else None
+        throw_reach = throw_reach_of(rep, side)
 
         def opp_startup_of(aid):
             if aid is None:
@@ -4017,10 +4637,15 @@ def analyze(path: str, cfg: dict, moves_dir: str | None = None, framedata: dict 
                 ev.punisher_move_name = opp_name(ev.punisher_action)
                 ev.turn_press_name = opp_name(ev.turn_press_action)
                 sr.attack_events.append(ev)
-            for d in find_damage_events(rep, frames, side, reversal_of):
+            for d in find_damage_events(rep, frames, side, reversal_of, my_name):
                 d.attacker_move_name = opp_name(d.attacker_action)
                 d.my_move_name = my_name(d.my_action)
                 sr.damage_events.append(d)
+            for o in find_oki_events(rep, frames, side, fd_of, my_startup_of, throw_reach, options):
+                o.my_move_name = my_name(o.my_move)
+                o.opp_move_name = opp_name(o.opp_move)
+                o.hit_move_name = opp_name(o.hit_move)
+                sr.oki_events.append(o)
             reacts = find_strike_reactions(rep, frames, side, options, tiers, opp_startup_of) + \
                 find_impact_reactions(rep, frames, side, di_reach, tiers, fd_of)
             for r in reacts:
@@ -4096,6 +4721,8 @@ tr.t_whiff td{background:#22262e} .turn b{color:#6cb6ff}
 tr.m_crushed td{background:#3a2a1d} tr.m_lucky td{background:#33301d} .mash b{color:#ffa94d}
 tr.a_punished td{background:#3a1f22} tr.a_interrupted td,tr.a_slow_followup td{background:#2a2140} tr.a_minus_press td{background:#3a2a1d}
 .attack b{color:#ff8f8f}
+tr.ok_s td{background:#1d3324} tr.ok_h td{background:#3a1f22} .ok b{color:#7ee2a0}
+.twocol{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px} td.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 tr.x_missed td{background:#3a2420} tr.x_taken td,tr.x_handled td{background:#1d3324} h4{font-size:14px;margin:12px 0 4px;color:#aab}
 tr.r_won td{background:#1d3324} tr.r_lost td{background:#3a1f22} tr.r_even td{background:#22262e} .read b{color:#b3a6f5}
 td:first-child,th{white-space:nowrap} .nw{white-space:nowrap}
@@ -4738,6 +5365,150 @@ def _mash_summary_table(groups) -> str:
     return f"<table>{head}{''.join(rows)}</table>"
 
 
+# ---- 密着有利/起き攻めの表 ----
+
+def oki_beats(e) -> bool:
+    """参考: 自分の行動が相手の行動に勝てる組み合わせか（中段の打撃はしゃがみガードにも勝つ）。"""
+    if e.overhead:
+        return True
+    return e.opp_action in OKI_BEATS.get(e.my_action, ())
+
+
+def _oki_my_text(e) -> str:
+    s = oki_label("my", e.my_action)
+    if e.my_move_name:
+        s += f"：{e.my_move_name}" if LANG == "ja" else f": {e.my_move_name}"
+    if e.arrival is not None and e.my_action in ("strike", "delay_strike"):
+        s += L(f"（相手が動ける {e.arrival + 1}F 目に届く）", f" (lands on their frame {e.arrival + 1})")
+    if e.overhead:
+        s += L("・中段", ", overhead")
+    return s
+
+
+def _oki_opp_text(e) -> str:
+    s = oki_label("opp", e.opp_action)
+    if e.opp_action == "guard" and e.posture:
+        s = L("立ちガード" if e.posture == "stand" else "しゃがみガード", "Standing block" if e.posture == "stand" else "Crouching block")
+    if e.opp_action in ("tech", "delay_tech") and e.opp_delay:
+        s += L(f"（{e.opp_delay}F 遅らせ）", f" ({e.opp_delay}F late)")
+    if e.opp_action in ("mash", "reversal", "other") and e.opp_move_name:
+        s += f"：{e.opp_move_name}" if LANG == "ja" else f": {e.opp_move_name}"
+    if e.opp_action == "reversal" and getattr(e, "opp_observed", False):
+        s += L("（ゲージ消費・無敵は記録から判定）", " (meter use and invincibility read from the recording)")
+    if e.opp_action == "reversal" and e.invuln_ok is not None:
+        s += L("（無敵が効く攻め）" if e.invuln_ok else "（無敵が効かない攻め）",
+               " (its invincibility covers your attack)" if e.invuln_ok else " (its invincibility doesn't cover your attack)")
+    return s
+
+
+def _oki_result_text(e) -> str:
+    if e.result == "success":
+        return L(f"成功 {e.damage or '?'}ダメージ", f"Success, {e.damage or '?'} damage") + (L("（相打ち）", " (trade)") if e.trade else "")
+    if e.result == "hit":
+        return L(f"被弾 {e.damage or '?'}ダメージ（{oki_label('hit', e.hit_reason)}）",
+                 f"Got hit, {e.damage or '?'} damage ({oki_label('hit', e.hit_reason)})")
+    return L("失敗（ダメージなし）", "Failed (no damage)")
+
+
+def _oki_adv_text(e) -> str:
+    return f"{e.advantage:+d}F" if e.advantage is not None else "?"
+
+
+def _oki_start_text(e) -> str:
+    t = oki_label("start", e.start)
+    if getattr(e, "close", True):
+        return t
+    return t + L("（投げ間合いの外）", " (outside throw range)")
+
+
+def _oki_rows(events) -> str:
+    rows = []
+    for e in events:
+        timer = e.round_timer if e.round_timer is not None else "-"
+        cls = {"success": "ok_s", "hit": "ok_h"}.get(e.result, "ok_f")
+        rows.append(f"<tr class={cls}>{_jump_cell(e, e.jump_st)}<td>R{e.round + 1}</td><td>{timer}</td>"
+                    f"<td>{html.escape(_oki_start_text(e))}</td><td class=adv>{_oki_adv_text(e)}</td>"
+                    f"<td>{html.escape(_oki_my_text(e))}</td><td>{html.escape(_oki_opp_text(e))}</td>"
+                    f"<td><b>{html.escape(_oki_result_text(e))}</b></td>"
+                    f"<td class=nw>{'◯' if oki_beats(e) else '—'}</td></tr>")
+    head = L("<tr><th></th><th>R</th><th>タイマー</th><th>場面</th><th>有利</th><th>あなたの行動</th><th>相手の行動</th><th>結果</th><th>相性</th></tr>",
+             "<tr><th></th><th>R</th><th>Timer</th><th>Situation</th><th>Advantage</th><th>What you did</th><th>What they did</th><th>Result</th><th>Matchup</th></tr>")
+    return f"<table>{head}{''.join(rows)}</table>"
+
+
+def _top_counts(d: dict, table: str, n: int = 3) -> str:
+    items = sorted(d.items(), key=lambda kv: -kv[1])[:n]
+    return L("・", ", ").join(f"{oki_label(table, k)} {v}" for k, v in items) if items else "-"
+
+
+def _oki_counter_hint(sm: dict) -> str:
+    """相手が多く取った行動と、それに勝てる自分の行動（参考）。"""
+    opp = {k: v for k, v in sm["opp"].items() if k not in ("other",)}
+    if not opp or sm["count"] < 3:
+        return ""
+    top, n = max(opp.items(), key=lambda kv: kv[1])
+    ans = [k for k in OKI_MY_ORDER if top in OKI_BEATS.get(k, ())]
+    if not ans:
+        return ""
+    return L(f"相手は {oki_label('opp', top)}（{n} / {sm['count']} 回）が多いです。参考: {'・'.join(oki_label('my', a) for a in ans)} が勝てる行動です。",
+             f"The opponent chose {oki_label('opp', top)} most ({n} of {sm['count']}). For reference, {', '.join(oki_label('my', a) for a in ans)} beat that.")
+
+
+def _oki_section(sr) -> str:
+    evs = sorted(getattr(sr, "oki_events", []) or [], key=lambda e: (e.round, e.stage_timer))
+    sm = oki_summary(evs)
+    out = [L("<h3>密着有利/起き攻め</h3>", "<h3>Close-range plus / Okizeme</h3>"),
+           L("<p class=meta>投げが届く距離で 2F 以上有利な場面（ガード明け・ジャンプ攻撃ガード後 など）と、ダウンさせた後の起き攻め（距離を問わない）。</p>",
+             "<p class=meta>Moments 2F+ plus within throw range (after a block, a blocked jump-in, etc.), plus every okizeme after a knockdown (any distance).</p>")]
+    if not evs:
+        out.append(L("<p class=meta>該当する場面はありませんでした。</p>", "<p class=meta>No such moments.</p>"))
+        return "".join(out)
+    nhit = sum(v["n"] for v in sm["hits"].values())
+    out.append("<div class=cards>"
+               f"<div class=card><b>{sm['count']}</b>{L('場面', 'Moments')}</div>"
+               f"<div class='card ok'><b>{round(sm['ok'] / sm['count'] * 100)}%</b>{L('成功率（ダメージにつながった）', 'Success rate (led to damage)')}</div>"
+               f"<div class=card><b>{sm['dealt']}</b>{L('与えたダメージ', 'Damage dealt')}</div>"
+               f"<div class='card attack'><b>{nhit}</b>{L('攻め中の被弾', 'Hit during your offense')}</div></div>")
+    out.append(L("<p class=meta>相手が動ける最初のフレームに、あなたが 2F 以上先に動けて、通常投げが届く距離にいた場面です。"
+                 f"あなたが {OKI_ACTION_WINDOW}F 以内に始めた行動と、相手の行動・結果を記録します。成功 = あなたの行動からダメージにつながった（相打ちを含む）。"
+                 f"打撃（重ね） = 相手の最速技（{OKI_FASTEST}F）より先か同時に届く打撃、遅らせ打撃 = それより後に届く打撃（遅らせ投げ抜けを狩る。最速の暴れには負けることがあります）。"
+                 "相性は参考です（実際にダメージが出たかで成功・失敗を決めます）。</p>",
+                 "<p class=meta>Moments where, on the opponent's first free frame, you could act 2F or more earlier and were within normal throw range. "
+                 f"Records what you started within {OKI_ACTION_WINDOW}F, what the opponent did, and the result. Success = your action led to damage (trades included). "
+                 f"Meaty strike = lands no later than their fastest move ({OKI_FASTEST}F); delayed strike = lands after that (catches delayed techs, can lose to a fast mash). "
+                 "Matchup is for reference; success is decided by whether damage actually happened.</p>"))
+    hint = _oki_counter_hint(sm)
+    if hint:
+        out.append(f"<p>{html.escape(hint)}</p>")
+    rows = []
+    for k in OKI_MY_ORDER:
+        g = sm["by_my"].get(k)
+        if not g:
+            continue
+        rows.append(f"<tr><td>{html.escape(oki_label('my', k))}</td><td class=num>{g['n']}</td><td class=num>{g['ok']}</td>"
+                    f"<td class=num>{round(g['ok'] / g['n'] * 100)}%</td><td class=num>{g['hit']}</td>"
+                    f"<td>{html.escape(_top_counts(g['fail_opp'], 'opp'))}</td></tr>")
+    out.append(L("<table><tr><th>あなたの行動</th><th>回数</th><th>成功</th><th>成功率</th><th>うち被弾</th><th>失敗したときの相手の行動</th></tr>",
+                 "<table><tr><th>What you did</th><th>Times</th><th>Success</th><th>Rate</th><th>Got hit</th><th>What they did when it failed</th></tr>")
+               + "".join(rows) + "</table>")
+    tot = sm["count"]
+    opp_cells = "".join(f"<tr><td>{html.escape(oki_label('opp', k))}</td><td class=num>{sm['opp'][k]}</td><td class=num>{round(sm['opp'][k] / tot * 100)}%</td></tr>"
+                        for k in OKI_OPP_ORDER if sm["opp"].get(k))
+    pos = sm["posture"]
+    pos_txt = L(f"ガードの姿勢: 立ち {pos['stand']}・しゃがみ {pos['crouch']}", f"Block stance: standing {pos['stand']}, crouching {pos['crouch']}")
+    out.append(L("<div class=twocol><div><h4>相手の行動</h4><table><tr><th>行動</th><th>回数</th><th>割合</th></tr>",
+                 "<div class=twocol><div><h4>What the opponent did</h4><table><tr><th>Action</th><th>Times</th><th>Share</th></tr>")
+               + opp_cells + f"</table><p class=meta>{html.escape(pos_txt)}</p></div>")
+    if sm["hits"]:
+        hrows = "".join(f"<tr><td>{html.escape(oki_label('hit', k))}</td><td class=num>{v['n']}</td><td class=num>{v['damage']}</td></tr>"
+                        for k, v in sorted(sm["hits"].items(), key=lambda kv: -kv[1]["n"]))
+        out.append(L("<div><h4>攻め中の被弾</h4><table><tr><th>理由</th><th>回数</th><th>ダメージ</th></tr>",
+                     "<div><h4>Hit during your offense</h4><table><tr><th>Reason</th><th>Times</th><th>Damage</th></tr>") + hrows + "</table></div>")
+    out.append("</div>")
+    out.append(_oki_rows(evs))
+    return "".join(out)
+
+
 # ---- 被弾の表 ----
 
 def _damage_video(d, note: str = "") -> str:
@@ -4800,7 +5571,10 @@ def _damage_section(sr) -> str:
 TL_CATS = (("damage", "被ダメ", "Damage", "#338ced"), ("punish", "確定反撃", "Punish", "#e76624"),
            ("gap", "割り込み", "Interrupt", "#00a888"), ("turn", "打ち返し", "Your turn", "#d28e05"),
            ("mash", "暴れ", "Mashing", "#e24d8b"), ("attack", "攻め", "Offense", "#0aac23"),
-           ("read", "読み合い", "Reads", "#9887ef"), ("react", "見てから", "Reaction", "#eb6263"))
+           ("read", "読み合い", "Reads", "#9887ef"), ("react", "見てから", "Reaction", "#eb6263"),
+           ("oki", "密着有利/起き攻め", "Close-range plus / Okizeme", "#2ab3c9"))
+TL_ATTACK_CATS = {"attack", "oki"}   # タイムラインの「攻撃」タブに出す種類（それ以外は「防御」タブ）
+TL_TABS = (("def", "防御", "Defense"), ("atk", "攻撃", "Offense"))
 TL_GROUP_SECONDS = 1.0   # この秒数以内に続いた場面は同じまとまり（同じ瞬間の複数の判定）
 HP_SAMPLE_FRAMES = 20
 
@@ -4957,6 +5731,18 @@ def timeline_items(sr, result: dict) -> list:
         add("attack", e, attack_st(e), False,
             (ATTACK_JA if ja else ATTACK_EN).get(e.atk_outcome, e.atk_outcome) + (L(f"（{e.atk_damage}ダメージ）", f" ({e.atk_damage} damage)") if e.atk_damage else ""),
             lines, damage_advice(d))
+    for e in getattr(sr, "oki_events", []) or []:
+        lines = [L(f"場面: {_oki_start_text(e)}（あなた {_oki_adv_text(e)}）", f"Situation: {_oki_start_text(e)} (you {_oki_adv_text(e)})"),
+                 L("あなたの行動: ", "What you did: ") + _oki_my_text(e),
+                 L("相手の行動: ", "What they did: ") + _oki_opp_text(e)]
+        advice = ""
+        if e.result != "success" and not oki_beats(e):
+            ans = [oki_label("my", k) for k in OKI_MY_ORDER if e.opp_action in OKI_BEATS.get(k, ())]
+            if ans:
+                advice = L(f"参考: 相手の{oki_label('opp', e.opp_action)}に勝てるのは {'・'.join(ans)}",
+                           f"For reference, {', '.join(ans)} beat their {oki_label('opp', e.opp_action)}")
+        add("oki", e, e.jump_st, e.result == "success", f"{oki_label('my', e.my_action)} → {_oki_result_text(e)}", lines, advice,
+            size=e.damage or 0 if e.result == "hit" else 0)
     return items
 
 
@@ -4974,13 +5760,17 @@ TL_CSS = """
 .tlf button.chip.off{opacity:.4;text-decoration:line-through}
 .tlf button.chip i{width:10px;height:10px;border-radius:50%;display:inline-block}
 .tlf .sp{flex:1}
+.tltabs{display:flex;width:100%;gap:0;margin-bottom:2px;border-bottom:1px solid #334}
+.tltabs button{background:none;color:#9c9c9c;border:0;border-bottom:2px solid transparent;padding:4px 14px;cursor:pointer;font-size:14px;margin-bottom:-1px}
+.tltabs button.on{color:#efefef;border-bottom-color:#efefef;font-weight:bold}
+.tltabs button:hover{color:#efefef}
 .tlround{display:flex;gap:8px;margin:6px 0 10px}
 .tlrn{width:28px;color:#9c9c9c;font-size:13px;padding-top:2px}
 .tlbody{flex:1;min-width:0}
 .tllane{display:flex;align-items:center;height:18px}
-.tlln{width:64px;flex:none;font-size:11px;color:#9c9c9c;text-align:right;padding-right:6px;white-space:nowrap;overflow:hidden}
+.tlln{width:104px;flex:none;font-size:11px;color:#9c9c9c;text-align:right;padding-right:6px;white-space:nowrap;overflow:hidden}
 .tltrack{position:relative;flex:1;height:18px;border-bottom:1px solid #2a2e37}
-.tlhp{position:absolute;left:70px;right:0;top:0;bottom:0;pointer-events:none}
+.tlhp{position:absolute;left:110px;right:0;top:0;bottom:0;pointer-events:none}
 .tlwrap{position:relative}
 .tlm{position:absolute;top:3px;width:12px;height:12px;margin-left:-6px;border-radius:50%;cursor:pointer;border:2px solid #1b1e25;
   box-sizing:content-box;font-size:9px;line-height:12px;text-align:center;color:#fff;font-weight:bold}
@@ -4989,9 +5779,9 @@ TL_CSS = """
 .tlm .n{position:absolute;top:-7px;right:-9px;background:#efefef;color:#111;border-radius:7px;font-size:9px;line-height:11px;padding:0 3px}
 .tlband{position:absolute;top:0;bottom:0;background:rgba(239,239,239,.10);border-left:1px solid rgba(239,239,239,.35);border-right:1px solid rgba(239,239,239,.35);pointer-events:none;display:none}
 .tlg{position:absolute;top:-1px;height:4px;background:#efefef;border-radius:2px;pointer-events:none;opacity:.55}
-.tlaxis{position:relative;height:14px;margin-left:106px;font-size:10px;color:#9c9c9c}
+.tlaxis{position:relative;height:14px;margin-left:146px;font-size:10px;color:#9c9c9c}
 .tlaxis span{position:absolute;transform:translateX(-50%)}
-.tllegend{font-size:11px;color:#9c9c9c;margin-left:106px}
+.tllegend{font-size:11px;color:#9c9c9c;margin-left:146px}
 .tlpanel{margin-top:8px}
 .tlc{background:#20242d;border-left:4px solid #555;border-radius:6px;padding:6px 10px;margin:6px 0;font-size:13px}
 .tlc .h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -5006,8 +5796,9 @@ TL_JS = """
 <script>
 (function(){
   const M = __TLMSG__, GROUP = __TLGROUP__;
-  const HIDE = 'kcb_tl_hide', OKK = 'kcb_tl_ok';
+  const HIDE = 'kcb_tl_hide', OKK = 'kcb_tl_ok', TAB = 'kcb_tl_tab';
   let hidden = new Set(JSON.parse(localStorage.getItem(HIDE) || '[]'));
+  let tab = localStorage.getItem(TAB) || 'def';   // 防御（def）・攻撃（atk）
   let showOk = localStorage.getItem(OKK) !== '0';
   const all = [];
   function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -5019,16 +5810,23 @@ TL_JS = """
     const cat = {}; D.cats.forEach((c, i) => { c.i = i; cat[c.k] = c; });
     st.cat = cat;
     const f = root.querySelector('.tlf');
+    if (!D.tabs.some(t => t.k === tab)) tab = D.tabs[0].k;
+    f.insertAdjacentHTML('beforeend', '<div class=tltabs>' + D.tabs.map(t => {
+      const n = D.items.filter(it => cat[it.c] && cat[it.c].tab === t.k).length;
+      return '<button class=tab data-tab=' + t.k + '>' + esc(t.label) + ' ' + n + '</button>';
+    }).join('') + '</div>');
     D.cats.forEach(c => {
       const n = D.items.filter(it => it.c === c.k).length;
       const b = document.createElement('button');
-      b.className = 'chip'; b.dataset.k = c.k;
+      b.className = 'chip'; b.dataset.k = c.k; b.dataset.tab = c.tab;
       b.innerHTML = '<i style="background:' + c.color + '"></i>' + esc(c.label) + ' ' + n;
       b.title = M.toggle;
       f.appendChild(b);
     });
     f.insertAdjacentHTML('beforeend', '<span class=sp></span><label><input type=checkbox class=tlok> ' + esc(M.ok) + '</label>');
     f.addEventListener('click', ev => {
+      const t = ev.target.closest('button.tab');
+      if (t) { tab = t.dataset.tab; localStorage.setItem(TAB, tab); all.forEach(draw); return; }
       const b = ev.target.closest('button.chip'); if (!b) return;
       hidden.has(b.dataset.k) ? hidden.delete(b.dataset.k) : hidden.add(b.dataset.k);
       localStorage.setItem(HIDE, JSON.stringify([...hidden]));
@@ -5046,7 +5844,7 @@ TL_JS = """
     draw(st);
   }
   function visible(st){
-    return st.D.items.filter(it => !hidden.has(it.c) && (showOk || !it.ok));
+    return st.D.items.filter(it => st.cat[it.c].tab === tab && !hidden.has(it.c) && (showOk || !it.ok));
   }
   function groups(st){
     // ラウンドごとに、時間の近い場面（GROUP 秒以内に続くもの）を1つのまとまりにする
@@ -5062,9 +5860,10 @@ TL_JS = """
   }
   function draw(st){
     const {root, D} = st;
-    root.querySelectorAll('.tlf button.chip').forEach(b => b.classList.toggle('off', hidden.has(b.dataset.k)));
+    root.querySelectorAll('.tlf button.chip').forEach(b => { b.classList.toggle('off', hidden.has(b.dataset.k)); b.style.display = b.dataset.tab === tab ? '' : 'none'; });
+    root.querySelectorAll('.tltabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     root.querySelector('.tlok').checked = showOk;
-    const cats = D.cats.filter(c => !hidden.has(c.k));
+    const cats = D.cats.filter(c => c.tab === tab && !hidden.has(c.k));
     const G = groups(st); st.G = G;
     const dur = Math.max(1, ...D.rounds.map(r => r.dur));
     const pct = t => Math.min(100, Math.max(0, t / dur * 100));
@@ -5187,7 +5986,8 @@ def _timeline_html(sr, result: dict, idx: int) -> str:
         m = meta.get(it["r"])
         it["t"] = round((it.pop("st") - m["st0"]) / 60.0, 2) if m else 0.0
     data = {"me": sr.side, "rounds": rounds, "items": items,
-            "cats": [{"k": k, "label": L(ja, en), "color": col} for k, ja, en, col in TL_CATS]}
+            "cats": [{"k": k, "label": L(ja, en), "color": col, "tab": "atk" if k in TL_ATTACK_CATS else "def"} for k, ja, en, col in TL_CATS],
+            "tabs": [{"k": k, "label": L(ja, en)} for k, ja, en in TL_TABS]}
     js = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     return (L(f"<h2>{html.escape(sr.name)}（{html.escape(sr.char)}）のタイムライン</h2>",
               f"<h2>{html.escape(sr.name)} ({html.escape(sr.char)}) timeline</h2>")
@@ -5346,6 +6146,7 @@ def render_html(result: dict) -> str:
                            "<table><tr><th>ID</th><th>Move</th><th>Count</th><th>Max distance</th><th>Min frame at contact (≈startup)</th></tr>")
                          + f"{rows}</table></details>")
         parts.append(_attack_section(sr))
+        parts.append(_oki_section(sr))
         parts.append(_damage_section(sr))
     parts.append(L("<p class=meta>フレーム = ガードを解いた瞬間に相手があと何F動けないか。距離は両者の中心間（2.0 ≒ トレモの1マス）。"
                  "要確認 = 実測済みの技では届かないが、まだ実測していない技なら届いたかもしれない場面。"
@@ -5464,9 +6265,12 @@ def video_times(rep: Replay, meta: dict, vcfg: dict) -> dict:
     """各フレーム（ラウンド, stage_timer）が、試合全体の録画の何秒目か。"""
     shift = float(vcfg.get("offset_ms") or 0) / 1000.0 - float(meta["start"])
     times = {}
-    for f in rep.frames:
-        if f.wall is not None:
-            times.setdefault((f.round, f.stage_timer), f.wall + shift)
+    # 試合開始前の演出の途中で stage_timer が 0 に戻ることがあり、同じ（ラウンド, stage_timer）が2回出てくる。
+    # 場面はすべて操作可能なフレーム（split_rounds）から取っているので、そちらの時刻を優先する
+    for live in (True, False):
+        for f in rep.frames:
+            if f.wall is not None and (f.fight_st == LIVE_FIGHT_ST) == live:
+                times.setdefault((f.round, f.stage_timer), f.wall + shift)
     return times
 
 
@@ -5514,6 +6318,8 @@ def video_focus_keys(result: dict) -> set:
             keys.add((e.round, attack_st(e)))
         for r in reactions_shown(sr):
             keys.add((r.round, r.stage_timer))
+        for o in getattr(sr, "oki_events", ()):
+            keys.add((o.round, o.jump_st))
     return keys
 
 
@@ -6397,7 +7203,8 @@ def render_index(report_dir: str) -> str:
 # ---------------------------------------------------------------------------
 
 DEFAULT_HISTORY = os.path.join(HERE, "match_history.json")
-HISTORY_VERSION = 3  # 2: 被弾の原因に「ジャンプ攻撃を食らった」を追加 / 3: 読み合い（キャンセル・ターゲットコンボ）を追加
+HISTORY_VERSION = 14  # 14: 投げ抜けした投げを被弾にしない・有利を使い切った早すぎた重ね / 13: パナし行動を狩られた（名前の分からない無敵技を記録から判定） / 12: 起き攻め（ラッシュ中の有利・名前の分からない無敵技を記録から判定） / 11: 起き攻め（奮迅脚などの派生・ラッシュキャンセル・1F 早い重ね）を修正 / 10: 起き攻めに「早すぎた重ね」を追加 / 9: 起き攻め（起きる前のバックステップ）を修正 / 8: 起き攻め（ダウンさせた技の直後のダッシュ・投げの後・起き上がりパリィ）を修正 / 7: 密着有利/起き攻め（ダウン後は距離を問わない） / 6: 密着有利の攻め（投げ抜け・コンボになる有利・しゃがみガードの判定を修正） / 5: 密着有利の攻めを追加 / 2: 被弾の原因に「ジャンプ攻撃を食らった」を追加 / 3: 読み合い（キャンセル・ターゲットコンボ）を追加 /
+                     # 4: パナしを OD 技・SA に限定、別の動作に切り替わる技（空振りした中足・昇龍拳の着地など）の硬直の被弾を「出始め」としない
 TRAINING_FILE = "kcb_training_list.json"   # トレモ練習リスト（reframework/data とレポートのフォルダに書く）
 TRAINING_FORMAT_VERSION = 1
 MAIN_CHAR_SHARE = 0.25   # 名前の分からない試合: 全試合のこの割合以上に出てくるキャラを自分のキャラとみなす
@@ -6472,6 +7279,9 @@ def side_summary(rep: Replay, sr, min_adv: int) -> dict:
                   for e in evs if e.read_kind and e.read_kind != "delay"],
         "hits": [{"cause": d.cause, "base": d.base_cause, "opp_action": d.attacker_action, "opp_internal": d.attacker_internal,
                   "opp_move": d.attacker_move_name, "damage": d.damage, "r": d.round, "st": d.stage_timer} for d in sr.damage_events],
+        # 密着有利/起き攻め: [場面, 自分の行動, 相手の行動, 結果, 相手の構え, 被弾の理由, ダメージ, 中段, 無敵が効く攻めか, 相手が遅らせた F]
+        "oki": [[e.start, e.my_action, e.opp_action, e.result, e.posture, e.hit_reason, e.damage or 0, int(e.overhead),
+                 e.invuln_ok, e.opp_delay] for e in getattr(sr, "oki_events", []) or []],
         "train": train,
     }
 
@@ -6793,7 +7603,8 @@ TRENDS_JS = """
     const n = ms.length, sum = k => ms.reduce((s, m) => s + (m[k] || 0), 0);
     document.getElementById('cards').innerHTML = [
       [n, M.matches], [pct(sum('pp'), sum('pp') + sum('pm')), M.prate], [n ? (sum('dc') / n).toFixed(1) : '-', M.hitsper],
-      [n ? Math.round(sum('dt') / n) : '-', M.dmgper], [pct(sum('gt'), sum('gc')), M.irate], [sum('mash'), M.mash]
+      [n ? Math.round(sum('dt') / n) : '-', M.dmgper], [pct(sum('gt'), sum('gc')), M.irate], [sum('mash'), M.mash],
+      [pct(ms.reduce((s, m) => s + (m.ok || []).filter(x => x[3] === 'success').length, 0), ms.reduce((s, m) => s + (m.ok || []).length, 0)), M.okrate2]
     ].map(([v, l]) => '<div class=card><b>' + v + '</b>' + esc(l) + '</div>').join('');
     document.getElementById('nodata').style.display = n ? 'none' : 'block';
     chart(document.getElementById('c1'), ms.map((m, i) => {
@@ -6832,6 +7643,28 @@ TRENDS_JS = """
       + (rv.length ? rv.map(v => '<tr><td>' + esc(cn(v.opp)) + '</td><td>' + esc(v.mv) + '</td><td class=num>' + v.stop + '</td><td>' + v.cont
         + (v.cont ? ' <span class=meta>(' + esc(Object.entries(v.into).map(([k, n]) => k + ' ' + n).join(', ')) + ')</span>' : '') + '</td><td class=num>' + v.won + '</td><td class=num>' + v.lost + '</td></tr>').join('')
         : '<tr><td colspan=6 class=meta>' + esc(M.none) + '</td></tr>');
+    // 密着有利/起き攻め
+    const okm = {}, oko = {}, okh = {}, okpos = {stand: 0, crouch: 0}; let okn = 0, oks = 0;
+    ms.forEach(m => (m.ok || []).forEach(x => { okn++;
+      const g = okm[x[1]] = okm[x[1]] || {n: 0, s: 0, h: 0, f: {}}; g.n++;
+      if (x[3] === 'success') { g.s++; oks++; } else { g.f[x[2]] = (g.f[x[2]] || 0) + 1; if (x[3] === 'hit') g.h++; }
+      oko[x[2]] = (oko[x[2]] || 0) + 1;
+      if (x[2] === 'guard' && x[4] in okpos) okpos[x[4]]++;
+      if (x[3] === 'hit') { const h = okh[x[5] || 'other'] = okh[x[5] || 'other'] || {n: 0, d: 0}; h.n++; h.d += x[6] || 0; } }));
+    const okl = Object.fromEntries(D.okopp);
+    document.getElementById('okmy').innerHTML = '<tr><th>' + esc(M.okact) + '</th><th>' + esc(M.times) + '</th><th>' + esc(M.oksucc) + '</th><th>' + esc(M.okrate) + '</th><th>' + esc(M.okgothit) + '</th><th>' + esc(M.okfail) + '</th></tr>'
+      + (okn ? D.okmy.filter(([k]) => okm[k]).map(([k, lab]) => { const g = okm[k];
+        const f = Object.entries(g.f).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([o, c]) => (okl[o] || o) + ' ' + c).join(M.sep);
+        return '<tr><td>' + esc(lab) + '</td><td class=num>' + g.n + '</td><td class=num>' + g.s + '</td><td class=num>' + pct(g.s, g.n) + '</td><td class=num>' + g.h + '</td><td>' + esc(f || '-') + '</td></tr>'; }).join('')
+        : '<tr><td colspan=6 class=meta>' + esc(M.none) + '</td></tr>');
+    document.getElementById('okopp').innerHTML = '<tr><th>' + esc(M.okact) + '</th><th>' + esc(M.times) + '</th><th>' + esc(M.okshare) + '</th></tr>'
+      + (okn ? D.okopp.filter(([k]) => oko[k]).map(([k, lab]) => '<tr><td>' + esc(lab) + '</td><td class=num>' + oko[k] + '</td><td class=num>' + pct(oko[k], okn) + '</td></tr>').join('')
+        : '<tr><td colspan=3 class=meta>' + esc(M.none) + '</td></tr>');
+    document.getElementById('okpos').textContent = okn ? M.okpos.replace('{s}', okpos.stand).replace('{c}', okpos.crouch) : '';
+    const hk = Object.entries(okh).sort((a, b) => b[1].n - a[1].n);
+    document.getElementById('okhit').innerHTML = '<tr><th>' + esc(M.okreason) + '</th><th>' + esc(M.times) + '</th><th>' + esc(M.damage) + '</th></tr>'
+      + (hk.length ? hk.map(([k, h]) => '<tr><td>' + esc(D.okhit[k] || k) + '</td><td class=num>' + h.n + '</td><td class=num>' + h.d + '</td></tr>').join('')
+        : '<tr><td colspan=3 class=meta>' + esc(M.none) + '</td></tr>');
     // 相手キャラ別
     const opp = {};
     ms.forEach(m => { const o = opp[m.opp] = opp[m.opp] || {n: 0, pm: 0, pp: 0, dc: 0, dt: 0}; o.n++; o.pm += m.pm; o.pp += m.pp; o.dc += m.dc; o.dt += m.dt; });
@@ -6864,6 +7697,10 @@ TRENDS_MSG = {
     "type": ("種類", "Type"), "situation": ("状況", "Situation"), "answer": ("取るべき行動", "What to do"),
     "missedcol": ("取れなかった / 機会", "Missed / chances"), "latest": ("最新の場面", "Latest"),
     "rstop": ("止めた", "Stopped"), "rcont": ("続けた", "Continued"), "rwon": ("読み勝ち", "Won"), "rlost": ("読み負け", "Lost"),
+    "okact": ("行動", "Action"), "oksucc": ("成功", "Success"), "okrate": ("成功率", "Rate"), "okgothit": ("うち被弾", "Got hit"),
+    "okfail": ("失敗したときの相手の行動", "What they did when it failed"), "okshare": ("割合", "Share"),
+    "okpos": ("ガードの姿勢: 立ち {s}・しゃがみ {c}", "Block stance: standing {s}, crouching {c}"), "okreason": ("理由", "Reason"),
+    "okrate2": ("密着有利/起き攻めの成功率", "Close-range plus / Okizeme success"), "sep": ("・", ", "),
 }
 TRAINING_TYPE_JA = {"punish": "確定反撃", "interrupt": "割り込み", "turn": "打ち返し", "block": "暴れない", "read": "読み合い",
                     "react": "見てから止める", "impact": "見てからインパクト", "defense": "被弾"}
@@ -6922,11 +7759,13 @@ def render_trends(history: MatchHistory, cfg: dict, framedata: dict | None) -> s
                         "gc": s["gap"]["chances"], "gt": s["gap"]["taken"], "mash": s.get("mash", 0),
                         "dc": s["damage"]["count"], "dt": s["damage"]["total"],
                         "hits": [[h.get("cause"), h.get("opp_move"), h.get("damage") or 0] for h in s.get("hits") or []],
-                        "rd": s.get("reads") or []})
+                        "rd": s.get("reads") or [], "ok": s.get("oki") or []})
     chars = {str(c): _char_label(framedata, c) for m in matches for c in (m["my"], m["opp"])}
     training = [_training_view(it) for it in build_training_list(history, cfg, framedata)["items"]]
     data = {"matches": matches, "chars": chars, "training": training,
             "causes": {k: damage_cause_label(k) for k in DAMAGE_CAUSE_JA},
+            "okmy": [[k, oki_label("my", k)] for k in OKI_MY_ORDER], "okopp": [[k, oki_label("opp", k)] for k in OKI_OPP_ORDER],
+            "okhit": {k: oki_label("hit", k) for k in OKI_HIT_JA},
             "types": TRAINING_TYPE_JA if LANG == "ja" else TRAINING_TYPE_EN,
             "msg": {k: L(ja, en) for k, (ja, en) in TRENDS_MSG.items()}}
     js = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
@@ -6962,6 +7801,11 @@ def render_trends(history: MatchHistory, cfg: dict, framedata: dict | None) -> s
             f"<h3>{L('読み合い（相手の技ごと）', 'Reads (by opponent move)')}</h3>"
             f"<p class=meta>{L('ガードさせて相手が不利になる技から、相手が止めたか・キャンセルやターゲットコンボで続けたか。読み負けの多い順', 'After moves that leave them minus, whether the opponent stopped or continued with a cancel or target combo. Most lost first')}</p>"
             f"<table id=reads></table>"
+            f"<h2>{L('密着有利/起き攻め', 'Close-range plus / Okizeme')}</h2>"
+            f"<p class=meta>{L('投げが届く距離で 2F 以上有利な場面と、ダウン後の起き攻め（距離を問わない）で、あなたの行動ごとの成功率（ダメージにつながったか）と、相手が取った行動。', 'When you were 2F+ plus at throw range, and every okizeme after a knockdown (any distance): success rate per action (led to damage or not) and what the opponent did.')}</p>"
+            f"<div class=twocol><div><h3>{L('あなたの行動', 'What you did')}</h3><table id=okmy></table></div>"
+            f"<div><h3>{L('相手の行動', 'What the opponent did')}</h3><table id=okopp></table><p class=meta id=okpos></p></div></div>"
+            f"<h3>{L('攻め中の被弾', 'Hit during your offense')}</h3><table id=okhit></table>"
             f"<h2>{L('トレモ練習リスト', 'Training list')}</h2>"
             f"<p class=meta>{L('取れなかった回数の多い順（期間の絞り込みは効きません）。同じ内容を JSON でも保存しています: ', 'Most-missed first (the range filter does not apply). Also saved as JSON: ')}"
             f"<a style='color:#9cf' href='/{TRAINING_FILE}'>{TRAINING_FILE}</a>"

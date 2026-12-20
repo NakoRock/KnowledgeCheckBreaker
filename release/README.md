@@ -20,7 +20,8 @@ Play back a match replay and this tool lists:
 - **Reactable moments**: moves you could have stopped with a button after seeing them start (including cancels and follow-ups), and moments where Drive Impact pressed on reaction was guaranteed. Shows how many frames you had to press (the window) and whether a human can react in that time
 - **Mashing while minus**: the opposite — the opponent's string ended with them plus, yet you pressed a button. Also summarized per opponent move, so you learn which moves are plus on block
 - **Your offense**: moments where you got hit after the opponent blocked your attack — you got punished, your string had a gap, or you pressed while minus. With the damage you took
-- **Getting hit**: moments where the opponent's attack started hitting you (later hits of a combo are not counted), with the cause (thrown, beaten during startup, whiff punished, hit on wake-up, hit in the air, …). When it is the same moment as one of the tables above, what to do is shown too
+- **Close-range plus / Okizeme**: when you are 2F+ plus at throw range (after a block, etc.), and every okizeme after a knockdown at any distance — what you did (meaty, delayed strike, throw, wait, …), what they did (block, mash, tech, delayed tech, …), and whether it led to damage, with a success rate per action
+- **Getting hit**: moments where the opponent's attack started hitting you (later hits of a combo and throws you teched are not counted), with the cause (thrown, beaten during startup, whiff punished, hit on wake-up, hit in the air, …). When it is the same moment as one of the tables above, what to do is shown too
 - **Timeline**: all of the above laid out along each round, one lane per type. Click a marker to play that moment and see the cause and what to do
 - **Trends**: across matches — causes of getting hit, the opponent moves that hit you most, and how your missed-punish rate and times hit change
 - **Training list**: the moments you missed, grouped per opponent move and sorted by how often you missed them (also saved as JSON for a Training Mode mod)
@@ -237,12 +238,30 @@ Listed largest damage first, with a total of the damage you lost this way. Momen
 
 The Frames column is from your side (e.g. "You -3F"). Pressing a Super is not counted. Being interrupted by an invincible reversal counts too, since the tool can't tell invincibility apart.
 
+### Close-range plus / Okizeme
+Moments where, on the opponent's first free frame, **you could act 2F or more earlier and were within normal throw range** (after a block, after a blocked jump-in, or other).
+**Okizeme after a knockdown is recorded at any distance** (marked "outside throw range").
+After a hit that did not knock down, moments where a move would have linked from that advantage (a combo) are not counted.
+What you started within 10F (after a forward dash or Drive Rush, within 10F of it ending) and what the opponent did are recorded; it is a **success when your action led to damage** (trades included).
+
+- **What you did**: meaty strike, delayed strike, throw, command throw, block / walk back, backstep, jump
+  - **Meaty strike**: lands no later than the opponent's fastest move (4F). At +2 that is moves up to 6F startup (6F trades)
+  - **Delayed strike**: lands after that. Catches delayed techs, but can lose to a fast mash (throws included)
+  - **Overhead**: your strike hit an opponent who was blocking crouched
+  - **Too-early meaty**: on okizeme, your move whiffed before they woke up and you were still recovering, or had less than 2F of advantage left (shown as the advantage that remained; minus while recovering). Getting hit there is counted as "Meaty too early"
+- **What the opponent did**: block (standing / crouching), mash, invincible move, throw tech (0F), delayed tech (1F or later, with how late), jump, backstep, Drive Parry
+  - **Invincible moves** use the same rule as "Reversal punished" (OD moves, supers and CAs with invincibility or a counter; a non-OD Shoryuken counts as a mash). Whether their invincibility covered your action is shown too (e.g. a throw-invincible-only move against your meaty strike)
+- **Matchup**: whether your action beats theirs (for reference; success is decided by actual damage)
+- **Hit during your offense**: times you got hit while attacking, by reason (their invincible move, their mash beat your delayed strike, meaty too early, other)
+
+Success rate per action, what the opponent did when it failed, and their action and block-stance breakdown are shown per match and on the trends page.
+
 ### Getting hit
 Moments where the opponent's attack **started** hitting you (later hits of a combo and hits while knocked down are not counted). Causes:
 
 - **Same moment as a table above**: got punished, string interrupted, pressed while minus, follow-up too slow, hit in a gap of a string, mashed while minus and got beaten, lost while taking your turn.
   Then **what to do** from that table is shown too (the interrupt you had, the move that wins, block, …)
-- **Reversal punished**: you took a **Punish Counter** in the recovery of an invincible move (fully, strike, throw, projectile or anti-air invincible; OD moves, supers and Drive Reversal included) or a counter move, after it was blocked or whiffed. Counted here even when it is also the same moment as a table above (got punished, etc.). Invincibility and counters come from the official move notes
+- **Reversal punished**: you took a **Punish Counter** in the recovery of an OD move, a super (SA/CA) or Drive Reversal that is invincible (fully, strike, throw, projectile or anti-air) or a counter move, after it was blocked or whiffed. Specials that use no meter (e.g. a non-OD Shoryuken) are not counted here, even when invincible. Counted here even when it is also the same moment as a table above (got punished, etc.). Invincibility and counters come from the official move notes. When a move can't be matched to the official data by name, a move that spent Drive (one OD) or super meter and had no hurtbox or throw hurtbox until its attack came out is treated as an invincible move (same for the opponent's invincible moves in Close-range plus / Okizeme)
 - **Throw tech / Slightly delayed tech / Delayed tech (whiffed)**: a normal throw you pressed right after blocking or waking up (a throw tech) whiffed and you got hit in its recovery. Split by how late you pressed it after you could act (0F = throw tech, 1-4F = slightly delayed tech, 5F or later = delayed tech). A throw pressed after doing something else, or later than 15F, is not treated as a tech. Counted here even when it is also the same moment as a table above
 - **Classified from your state when hit**: thrown, Drive Impact, wake-up, in the air, **jump-in (no anti-air; only moves the opponent started in the air, not rising moves like Shoryuken)**, trade, beaten during startup, your move lost, whiff punished,
   hit after your move was blocked, guard broken (mix-up), while parrying, while dashing, projectile, neutral.
@@ -253,7 +272,8 @@ The situation column also shows counter hits, the corner, Burnout and whether th
 ### Timeline
 The top of each report shows every moment along the time of each round.
 
-- One lane per type (Damage, Punish, Interrupt, Your turn, Mashing, Offense, Reads, Reaction). Toggle types with the buttons above (saved).
+- Switch between **Defense** and **Offense** with the buttons on top (your choice is saved). Defense: Damage, Punish, Interrupt, Your turn, Mashing, Reads, Reaction. Offense: Offense and Close-range plus / Okizeme
+- One lane per type. Toggle types with the buttons above (saved).
   Untick "Show successes too" to hide successful punishes, interrupts and turns (✓)
 - Gray lines are health (solid: you, dashed: opponent)
 - **Moments within 1 second of each other are treated as one group** (e.g. getting hit in a gap = an Interrupt and a Damage moment). A white bar on top marks several moments at the same time;
@@ -274,6 +294,7 @@ Open it with "Trends →" at the top of the report list or a report (only throug
 - **Missed-punish rate and times hit over time**: a dot per match and a 5-match average line
 - **How you get hit**: count, share and average damage per cause, the opponent moves that hit you most, and per opponent character
 - **Reads (by opponent move)**: per opponent character and move, how often they stopped or continued (and into what), and reads won/lost
+- **Close-range plus / Okizeme**: success rate per action, what the opponent did when it failed, their action and block-stance breakdown, hits during your offense
 - Filter by your character, the opponent and the range (last 10 / 30 / 100 matches or all)
 - **Only online matches and replays are counted** (not CPU or Training; change with `trend_sources`)
 - **Which side is you**: the side whose name matches `my_names`. Captures without names (live captures etc.) use **the characters you play**

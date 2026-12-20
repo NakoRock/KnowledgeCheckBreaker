@@ -2049,6 +2049,13 @@ class VideoTest(unittest.TestCase):
         self.assertAlmostEqual(rep.frames[0].wall, 1000.25)
         self.assertAlmostEqual(rep.frames[1].wall, 1000.25 + 1 / 60)
 
+    def test_video_times_prefers_live_frames(self):
+        # 試合開始前の演出の途中で stage_timer が 0 に戻り、同じ stage_timer が2回ある: 操作できるフレームの時刻を使う
+        pre = [sp.Frame(stage_timer=5, round=0, round_timer=99, fight_st=2, p=({}, {}), wall=1000.0)]
+        live = [sp.Frame(stage_timer=5, round=0, round_timer=99, fight_st=4, p=({}, {}), wall=1004.0)]
+        rep = sp.Replay(path="x", info={}, frames=pre + live, act_st_names={})
+        self.assertEqual(sp.video_times(rep, {"start": 1000.0}, {})[(0, 5)], 4.0)
+
     def test_video_for_report_and_button(self):
         d = tempfile.mkdtemp()
         json.dump({"file": "s1.mp4", "start": 990.0}, open(os.path.join(d, "s1.json"), "w"))
@@ -2330,6 +2337,31 @@ class DamageTest(unittest.TestCase):
             [d] = res["sides"][0].damage_events
             self.assertEqual(d.cause, want, names[aid])
 
+    def test_teched_throw_is_not_damage(self):
+        """掴まれた（HOLD）が投げ抜けした（UKEMI）: 被弾に数えない。"""
+        s = Sim()
+        s.p2_names = {800: "NGA_6"}
+        s.step(30)
+        atk, me = s.p[1], s.p[0]
+        atk.update(action_id=800, action_frame=0, end_frame=60, act_st=ACT["ATCK"])
+        s.step(6)
+        me.update(act_st=ACT["HOLD"], action_id=70)
+        s.step(4)
+        me.update(act_st=UKEMI_ST, action_id=71)
+        atk.update(act_st=UKEMI_ST, action_id=801)
+        s.step(30)
+        recover(s)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "sf6punish_20261201_120000_test.json")
+            s.save(path)
+            rep = sp.load_replay(path)
+        rep.act_st_names[UKEMI_ST] = "UKEMI"
+        frames = next(iter(sp.split_rounds(rep).values()))
+        self.assertEqual(sp.find_damage_events(rep, frames, 0), [])
+        rep.act_st_names[UKEMI_ST] = "FOOTWORK"   # 抜けていなければ「投げられた」
+        [d] = sp.find_damage_events(rep, frames, 0)
+        self.assertEqual(d.cause, "throw")
+
     def test_beaten_during_startup(self):
         s = Sim()
         s.step(30)
@@ -2421,6 +2453,11 @@ class DamageTest(unittest.TestCase):
         self.assertEqual([r["r"] for r in data["rounds"]], [0])
         self.assertTrue(all(it["t"] >= 0 for it in data["items"]))
         self.assertIn("window.kcbTlStep", page)
+        # 防御・攻撃のタブ: 攻め・密着有利/起き攻めは攻撃、それ以外は防御
+        self.assertEqual([t["k"] for t in data["tabs"]], ["def", "atk"])
+        tabs = {c["k"]: c["tab"] for c in data["cats"]}
+        self.assertEqual({k for k, t in tabs.items() if t == "atk"}, {"attack", "oki"})
+        self.assertEqual(tabs["damage"], "def")
 
     def test_damage_clip_range_is_wider(self):
         r = sp.clip_ranges([(10.0, 2.0, 2.0), 30.0], 1.5, 2.5)
@@ -3068,13 +3105,25 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(keep <= left)
 
 
-def reversal_scene(blocked=True, pc=True):
-    """P1 が無敵技（800）を出し、P2 がガード（blocked=False なら空振り）。P1 の硬直に P2 の技が当たる（pc = パニッシュカウンター）。"""
+def reversal_scene(blocked=True, pc=True, observed=None):
+    """P1 が無敵技（800）を出し、P2 がガード（blocked=False なら空振り）。P1 の硬直に P2 の技が当たる（pc = パニッシュカウンター）。
+    observed = (ドライブの減り, 無敵か): 技名からは分からない技として、記録のゲージ・やられ判定だけを用意する。"""
     s = Sim(dist=1.0)
     me, opp = s.p[0], s.p[1]
+    if observed:
+        me.update(drive=60000, hurt_x=-0.2, thurt_x=-0.3)
     s.step(5)
     me.update(action_id=800, action_frame=0, end_frame=60, margin_frame=60, act_st=ACT["SPECIAL"])
-    s.step(6)
+    if observed and observed[1]:
+        me.update(hurt_x=None, thurt_x=None)
+    s.step(1)
+    if observed:
+        me["drive"] -= observed[0]
+    s.step(4)
+    if observed:
+        me.update(atk_x=0.4, hurt_x=-0.2, thurt_x=-0.3)
+    s.step(1)
+    me["atk_x"] = None
     if blocked:
         opp.update(blockstun=20, hitstop=10, act_st=ACT["DEF"], action_id=50)
         me["hitstop"] = 10
@@ -3092,6 +3141,8 @@ def reversal_scene(blocked=True, pc=True):
         s.save(path)
         rep = sp.load_replay(path)
     frames = next(iter(sp.split_rounds(rep).values()))
+    if observed:
+        return sp.find_damage_events(rep, frames, 0, lambda aids: None, lambda aid: "必殺技#3")
     return sp.find_damage_events(rep, frames, 0, lambda aids: "OD 昇龍拳" if 800 in aids else None)
 
 
@@ -3102,6 +3153,15 @@ class ReversalPunishedTest(unittest.TestCase):
         d = reversal_scene()
         self.assertEqual([(x.cause, x.reversal_move, x.my_whiffed) for x in d], [("reversal_punished", "OD 昇龍拳", False)])
         self.assertIn("OD 昇龍拳", sp.damage_advice(d[0]))   # 既存の判定に結び付かなくても、取るべき行動を出す
+
+    def test_observed_reversal(self):
+        # 技名から分からなくても、OD 分のドライブが減って攻撃判定まで無敵なら「パナし行動を狩られた」
+        [d] = reversal_scene(observed=(20000, True))
+        self.assertEqual(d.cause, "reversal_punished")
+        self.assertIn("必殺技#3", d.reversal_move)
+        self.assertIn("記録から判定", d.reversal_move)
+        self.assertNotEqual(reversal_scene(observed=(0, True))[0].cause, "reversal_punished")       # ゲージを使っていない
+        self.assertNotEqual(reversal_scene(observed=(20000, False))[0].cause, "reversal_punished")  # 無敵が無い OD 技
 
     def test_whiffed_reversal(self):
         d = reversal_scene(blocked=False)
@@ -3125,12 +3185,18 @@ class ReversalPunishedTest(unittest.TestCase):
     def test_families(self):
         class Namer:
             def official(self, aid):
-                return {1: "弱 昇龍拳", 2: "OD 昇龍拳", 3: "弱 竜巻旋風脚", 4: "OD 竜巻旋風脚"}.get(aid)
-        internal = {1: "SPA_SYORYU_L", 2: "SPA_SYORYU_OD", 3: "SPA_TATSUMAKI_L", 4: "SPA_TATSUMAKI_OD", 5: "SPA_SYORYU_END", 6: "SPA_SYORYU_START"}
-        fd = {"弱 昇龍拳": {"name": "弱 昇龍拳", "invuln": ["anti_air"]}, "OD 昇龍拳": {"name": "OD 昇龍拳", "invuln": ["full"]},
-              "弱 竜巻旋風脚": {"name": "弱 竜巻旋風脚"}, "OD 竜巻旋風脚": {"name": "OD 竜巻旋風脚", "invuln": ["full"]}}
+                return {1: "弱 昇龍拳", 2: "OD 昇龍拳", 3: "弱 竜巻旋風脚", 4: "OD 竜巻旋風脚", 7: "SA2 真波掌撃（Lv1）", 8: "SA2 真波掌撃（Lv2）"}.get(aid)
+        internal = {1: "SPA_SYORYU_L", 2: "SPA_SYORYU_OD", 3: "SPA_TATSUMAKI_L", 4: "SPA_TATSUMAKI_OD", 5: "SPA_SYORYU_END", 6: "SPA_SYORYU_START",
+                    7: "SA2_HASHO_LV1", 8: "SA2_HASHO_LV2"}
+        fd = {"弱 昇龍拳": {"name": "弱 昇龍拳", "cat": "S", "invuln": ["anti_air"]},
+              "OD 昇龍拳": {"name": "OD 昇龍拳", "cat": "S", "resource": "OD", "invuln": ["full"]},
+              "弱 竜巻旋風脚": {"name": "弱 竜巻旋風脚", "cat": "S"},
+              "OD 竜巻旋風脚": {"name": "OD 竜巻旋風脚", "cat": "S", "resource": "OD", "invuln": ["full"]},
+              "SA2 真波掌撃（Lv1）": {"name": "SA2 真波掌撃（Lv1）", "cat": "A", "resource": "SA2", "invuln": ["full"]},
+              "SA2 真波掌撃（Lv2）": {"name": "SA2 真波掌撃（Lv2）", "cat": "A", "invuln": ["full"]}}
         fam = sp._invuln_families(internal, Namer(), fd)
-        self.assertEqual(fam, {"SPA_SYORYU": "昇龍拳"})   # 竜巻は無敵でない強さがあるので系統では補わない
+        # 昇龍拳・竜巻はゲージを使わない（パナしでない）強さがあるので系統では補わない
+        self.assertEqual(fam, {"SA2_HASHO": "SA2 真波掌撃（Lv1）"})
 
     def test_parse_notes(self):
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
@@ -3148,10 +3214,27 @@ class ReversalPunishedTest(unittest.TestCase):
         self.assertEqual(parse_notes("8-15F足元無敵"), {"invuln": ["low"]})
         self.assertEqual(parse_notes("ヒット時のみ20-40F 完全無敵"), {})   # 当たったときだけの無敵
 
+    def test_phase_across_move_parts(self):
+        # 空振りした技が途中で別の動作に切り替わる（しゃがみ中P の空振り・昇龍拳の着地など）: 技の始まりから見て「空振りの硬直」
+        def fr(i, aid, af, atk=False):
+            return sp.Frame(stage_timer=i, round=0, round_timer=99, fight_st=0,
+                            p=({"action_id": aid, "action_frame": af, "atk_x": 1.0 if atk else None}, {"action_id": 1, "action_frame": i}))
+        frames = [fr(i, 623, i, atk=5 <= i <= 7) for i in range(10)] + [fr(i, 624, i) for i in range(10, 17)] + [fr(17, 253, 0)]
+        self.assertEqual(sp._my_action_phase(frames, 17, 0), ("startup", False))          # 切り替わった後だけを見ると出始めに見える
+        self.assertEqual(sp._my_action_phase(frames, 17, 0, 0), ("recovery", True))
+
     def test_reversal_move_kinds(self):
-        self.assertTrue(sp._is_reversal_move({"invuln": ["throw"]}))
-        self.assertTrue(sp._is_reversal_move({"counter": True}))
-        self.assertFalse(sp._is_reversal_move({"invuln": ["low"]}))   # 足元無敵の技（ソバットなど）はパナす技ではない
+        self.assertTrue(sp._is_reversal_move({"name": "OD スクリューパイル", "cat": "S", "resource": "OD", "invuln": ["throw"]}))
+        self.assertTrue(sp._is_reversal_move({"name": "OD スクトゥム(当身派生版)", "cat": "S", "counter": True}))
+        self.assertTrue(sp._is_reversal_move({"name": "【気流強化】 OD イーグル・スパイク", "cat": "S", "invuln": ["projectile"]}))
+        self.assertTrue(sp._is_reversal_move({"name": "SA3 真・昇龍拳", "cat": "A", "resource": "SA3", "invuln": ["full"]}))
+        self.assertTrue(sp._is_reversal_move({"name": "SA2 真波掌撃（Lv2）", "cat": "A", "invuln": ["full"]}))   # 表にゲージが無い段階
+        self.assertFalse(sp._is_reversal_move({"name": "OD 旋風脚", "cat": "S", "resource": "OD", "invuln": ["low"]}))   # 足元無敵はパナす技ではない
+        # ゲージを使わない技は、無敵・当て身があってもパナしにしない
+        self.assertFalse(sp._is_reversal_move({"name": "強 昇龍拳", "cat": "S", "invuln": ["anti_air", "projectile"]}))
+        self.assertFalse(sp._is_reversal_move({"name": "スクトゥム(当身派生版)", "cat": "S", "counter": True}))
+        self.assertFalse(sp._is_reversal_move({"name": "リバーススピンキック", "cat": "U", "invuln": ["low", "throw"]}))
+        self.assertFalse(sp._is_reversal_move({"name": "ODなし", "cat": "S", "invuln": ["full"]}))
         self.assertFalse(sp._is_reversal_move({}))
 
 
@@ -3202,6 +3285,288 @@ def tech_scene(delay=0, wake=False, whiff=True, other_move=False):
     rep.info["move_names"] = {"p1": {"0900": "NGS", "0610": "NMA_5LP"}}
     frames = next(iter(sp.split_rounds(rep).values()))
     return sp.find_damage_events(rep, frames, 0)
+
+
+DASH_ST, JUMP_ST, UKEMI_ST, CATCH_ST, PARRY_ST, NOKI_ST = 41, 42, 43, 44, 45, 46   # テスト用の act_st 番号
+
+
+def oki_scene(adv=2, my=None, my_at=0, startup=5, opp=None, opp_at=0, hit=None, hit_at=None, wake=False, dist=1.0,
+              crouch_guard=False, blocked_at=None, cancel=False, fd=None, after_hit=False, options=None, knockdown_dash=False, rush=False):
+    """P1（自分）が P2 にガードさせて adv F 有利（wake=True なら P2 の起き上がり）。t = 0 が P2 の動ける最初のフレーム。
+    my = None / "strike" / "throw" / "backstep" を my_at に出す（打撃は発生 startup）。
+    opp = None / "mash" / "tech"（通常投げ）/ "reversal" / "jump" を opp_at に出す。
+    hit = "opp"（P2 が被弾）/ "me"（P1 が被弾）/ "grab_tech"（P2 を掴んだが投げ抜けされた）を hit_at に。
+    blocked_at = P2 が P1 の打撃をガードしたフレーム。after_hit = ガードではなく攻撃を当てて有利（ダウンなし）。"""
+    s = Sim(dist=dist)
+    me, op = s.p
+    s.step(5)
+    if wake and knockdown_dash:   # 技を当ててダウンさせ、技の硬直が切れた瞬間に前ダッシュ → 少し動ける状態 → 相手が起きる
+        me.update(act_st=ACT["ATCK"], action_id=610, action_frame=0, margin_frame=10, atk_x=0.3)
+        op.update(hitstun=5, act_st=ACT["DAMAGE"], action_id=55)
+        s.step(1)
+        me["atk_x"] = None
+        s.step(4)
+        op.update(act_st=GETUP_ST, action_id=70, hitstun=0)
+        s.step(5)
+        me.update(act_st=DASH_ST, action_id=31)
+        s.step(15)
+        me.update(act_st=ACT["FOOTWORK"], action_id=1)
+        if knockdown_dash == "backstep":   # ダッシュの後、相手が起きる前にバックステップ
+            s.step(1)
+            me.update(act_st=NOKI_ST, action_id=30)
+            s.step(14)
+        else:
+            s.step(15)
+    elif wake:
+        op.update(act_st=GETUP_ST, action_id=70)
+        s.step(40)
+    else:
+        me.update(act_st=ACT["ATCK"], action_id=610, action_frame=0, margin_frame=30 if cancel else 12 - adv, atk_x=0.3)   # cancel: 硬直が残っているうちに次の技
+        if after_hit:
+            op.update(hitstun=12, act_st=ACT["DAMAGE"], action_id=55)
+        else:
+            op.update(blockstun=12, act_st=ACT["DEF"], action_id=50)
+        s.step(1)
+        me["atk_x"] = None
+        s.step(11 - adv)
+        if cancel:
+            me.update(act_st=ACT["SPECIAL"], action_id=620, action_frame=0)   # 硬直からキャンセルで続けた
+        else:
+            me.update(act_st=ACT["FOOTWORK"], action_id=1)
+    for t in range(-adv, 45):
+        if (wake or after_hit) and t == 0:
+            op.update(act_st=ACT["FOOTWORK"], action_id=1)
+        if crouch_guard and t >= 0 and hit != "opp" or (crouch_guard and hit_at is not None and 0 <= t < hit_at):
+            op.update(act_st=ACT["DEF"], action_id=51)
+        if my == "strike" and t == my_at:
+            me.update(act_st=ACT["ATCK"], action_id=611, action_frame=0)
+        if my == "strike" and t == my_at + startup - 1:
+            me["atk_x"] = 0.3
+        if my == "strike" and t == my_at + startup:
+            me["atk_x"] = None
+        if my == "throw" and t == my_at:
+            me.update(act_st=ACT["ATCK"], action_id=900, action_frame=0)
+        if my == "throw" and my_at + 4 <= t <= my_at + 6:
+            me["thr_x"] = 0.3
+        if my == "throw" and t == my_at + 7:
+            me["thr_x"] = None
+        if my == "dash_strike" and t == my_at:   # 前ダッシュ 15F で近づいてから打撃
+            me.update(act_st=DASH_ST, action_id=31)
+        if my == "dash_strike" and t == my_at + 15:
+            me.update(act_st=ACT["ATCK"], action_id=611, action_frame=0)
+        if my == "dash_strike" and t == my_at + 15 + startup - 1:
+            me["atk_x"] = 0.3
+        if my == "dash_strike" and t == my_at + 15 + startup:
+            me["atk_x"] = None
+        if my == "backstep" and t == my_at:
+            me.update(act_st=DASH_ST, action_id=30)
+        if opp and t == opp_at:
+            aid = {"mash": 700, "tech": 901, "reversal": 702, "jump": 703, "parry": 704}[opp]
+            op.update(act_st={"jump": JUMP_ST, "parry": PARRY_ST}.get(opp, ACT["ATCK"]), action_id=aid, action_frame=0,
+                      posY=1.0 if opp == "jump" else 0.0)
+            if opp == "parry":
+                op["blockstun"] = 17   # 重ねた打撃をパリィで受け止めた
+        if blocked_at is not None and t == blocked_at:
+            op.update(blockstun=10, act_st=ACT["DEF"], action_id=50)
+        if hit == "opp" and t == hit_at:
+            op.update(hitstun=20, act_st=ACT["DAMAGE"], hp=8500, posY=0.0)
+            me.update(combo_count=1, combo_damage=1500)
+        if hit == "grab_tech" and t == hit_at:
+            me.update(act_st=CATCH_ST, action_id=910, thr_x=None)
+            op.update(act_st=ACT["HOLD"], action_id=60)
+        if hit == "grab_tech" and t == hit_at + 5:
+            me.update(act_st=UKEMI_ST, action_id=911)
+            op.update(act_st=UKEMI_ST, action_id=61)
+        if hit == "grab_tech" and t == hit_at + 25:
+            me.update(act_st=ACT["FOOTWORK"], action_id=1)
+            op.update(act_st=ACT["FOOTWORK"], action_id=1)
+        if hit == "me" and t == hit_at:
+            me.update(hitstun=20, act_st=ACT["DAMAGE"], hp=8200, atk_x=None)
+            op.update(combo_count=1, combo_damage=1800)
+        if my == "strike" and t == my_at + startup + 10 and hit != "me":
+            me.update(act_st=ACT["FOOTWORK"], action_id=1)
+        s.step(1)
+    recover(s)
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "sf6punish_20261201_120000_test.json")
+        s.save(path)
+        rep = sp.load_replay(path)
+    rep.act_st_names.update({GETUP_ST: "GETUP", DASH_ST: "DASH", JUMP_ST: "JUMP", UKEMI_ST: "UKEMI", CATCH_ST: "CATCH", PARRY_ST: "PARRY", NOKI_ST: "NOKI"})
+    rep.info["move_names"] = {"p1": {"0900": "NGS", "0610": "ATK_5MP", "0611": "ATK_2MK", "0620": "ATK_CTA_DASH" if rush else "SPA_TEST", "0030": "BAS_DASH_B", "0031": "BAS_DASH_F"},
+                              "p2": {"0901": "NGS", "0700": "ATK_5LP", "0702": "SPA_SYORYU", "0703": "BAS_JUMP",
+                                     "0704": "DPA_M", "0050": "5030_DRD_STD_M_START", "0051": "5090_DRD_CRH_H_START"}}
+    frames = next(iter(sp.split_rounds(rep).values()))
+    fd_of = (lambda aid: fd if aid == 702 else None) if fd else None
+    return sp.find_oki_events(rep, frames, 0, fd_of=fd_of, startup_of=lambda aid: startup, options=options)
+
+
+class OkiTest(unittest.TestCase):
+    """密着有利の攻め: 場面・自分の行動・相手の行動・結果。"""
+
+    def test_meaty_vs_delayed_strike(self):
+        [e] = oki_scene(adv=2, my="strike", my_at=-2, startup=5, hit="opp", hit_at=2)   # 5F 技を有利 2F で: 3F 目に届く
+        self.assertEqual((e.start, e.advantage, e.my_action, e.arrival, e.result), ("guard", 2, "strike", 2, "success"))
+        self.assertEqual(e.damage, 1500)
+        [e] = oki_scene(adv=2, my="strike", my_at=-2, startup=6, hit="opp", hit_at=3)   # 6F 技: 相手の 4F と同時（重ね）
+        self.assertEqual(e.my_action, "strike")
+        [e] = oki_scene(adv=2, my="strike", my_at=1, startup=5, hit="opp", hit_at=5)    # 遅らせて出した: 5F 目に届く
+        self.assertEqual((e.my_action, e.arrival), ("delay_strike", 5))
+
+    def test_needs_advantage_and_range(self):
+        self.assertEqual(oki_scene(adv=1, my="strike", my_at=-1, hit="opp", hit_at=3), [])
+        self.assertEqual(oki_scene(adv=3, my="strike", my_at=0, dist=2.5), [])
+
+    def test_dash_after_knockdown(self):
+        # ダウンさせた技の硬直が切れた瞬間に前ダッシュ → 少し動ける状態で相手が起きた: 有利はダッシュを始める前から数える
+        [e] = oki_scene(wake=True, knockdown_dash=True)
+        self.assertEqual((e.start, e.advantage), ("wakeup", 32))
+        # ダッシュ → バックステップ中に相手が起きた: バックステップも通り抜けて数える
+        [e] = oki_scene(wake=True, knockdown_dash="backstep")
+        self.assertEqual((e.start, e.advantage, e.my_action), ("wakeup", 32, "backstep"))
+
+    def test_too_early_meaty(self):
+        # 相手が起きる前に打撃を出し終えて、起きたときまだ硬直中: 「早すぎた重ね」（有利はマイナス）
+        [e] = oki_scene(wake=True, adv=14, my="strike", my_at=-12, startup=4)
+        self.assertEqual((e.start, e.my_action, e.advantage, e.result), ("wakeup", "early", -2, "fail"))
+        self.assertIn("-2F", sp._oki_adv_text(e))
+        [e] = oki_scene(wake=True, adv=14, my="strike", my_at=-12, startup=4, opp="mash", opp_at=0, hit="me", hit_at=1)
+        self.assertEqual((e.my_action, e.opp_action, e.result, e.hit_reason), ("early", "mash", "hit", "early"))
+        # 起き攻めでなければ数えない（ガード明けの空振りは有利ではない）
+        self.assertEqual([x for x in oki_scene(adv=2, cancel=False) if x.my_action == "early"], [])
+
+    def test_rush_cancel_then_throw(self):
+        # ガードさせた技をドライブラッシュでキャンセル → 投げ: ラッシュを終えて投げを押したところから動けた（有利 3F）
+        [e] = oki_scene(adv=4, cancel=True, rush=True, my="throw", my_at=-2)
+        self.assertEqual((e.start, e.my_action, e.advantage), ("guard", "throw", 3))
+        # ラッシュではない技でキャンセルしたまま（連携の途中）は数えない
+        self.assertEqual(oki_scene(adv=4, cancel=True, my="throw", my_at=-2), [])
+
+    def test_meaty_ending_just_before_wakeup_is_early(self):
+        # 攻撃判定が相手の動ける 1F 前で消えた（起き上がりの動作中に空振り）: 早すぎた重ね
+        [e] = oki_scene(wake=True, adv=6, my="strike", my_at=-4, startup=4)
+        self.assertEqual(e.my_action, "early")
+        [e] = oki_scene(wake=True, adv=6, my="strike", my_at=-3, startup=4)   # 動ける最初のフレームに判定がある: 重ね
+        self.assertEqual(e.my_action, "strike")
+        # 起きる前に空振りした技の硬直が、相手の動ける 1F 前に切れた（有利を使い切った）: 早すぎた重ね（+1F）
+        [e] = oki_scene(wake=True, adv=20, my="strike", my_at=-15, startup=4)
+        self.assertEqual((e.my_action, e.advantage), ("early", 1))
+        [e] = oki_scene(wake=True, adv=20, my="strike", my_at=-16, startup=4)   # 2F 残っていれば、そこからの攻め
+        self.assertEqual((e.my_action, e.advantage), ("wait", 2))
+
+    def test_observed_reversal(self):
+        # 技名から公式データが引けなくても、ドライブゲージが OD 分減って攻撃判定が出るまでやられ判定が無ければ無敵技
+        from types import SimpleNamespace as NS
+        def fr(drive, hurt, thurt, atk=None):
+            return NS(p=[{"drive": drive, "super": 0, "hurt_x": hurt, "thurt_x": thurt, "atk_x": atk, "shot_x": None}, {}])
+        frames = [fr(45000, 0.3, 0.3)] * 5 + [fr(45000, None, None), fr(25000, None, None), fr(25000, None, None),
+                                              fr(25000, None, None, atk=0.5), fr(25000, 0.3, 0.3, atk=0.5)]
+        self.assertEqual(sp._observed_reversal(frames, 5, 0), (True, {"full"}))
+        frames2 = [fr(45000, 0.3, 0.3)] * 5 + [fr(45000, None, 0.3), fr(45000, None, 0.3), fr(45000, None, 0.3, atk=0.5)]
+        self.assertEqual(sp._observed_reversal(frames2, 5, 0), (False, {"strike"}))   # ゲージを使わない（暴れ）
+        frames3 = [fr(45000, None, None)] * 5 + [fr(45000, None, None), fr(25000, None, None), fr(25000, None, None, atk=0.5)]
+        self.assertEqual(sp._observed_reversal(frames3, 5, 0), (True, set()))   # やられ判定を記録していない: 無敵は分からない
+
+    def test_wakeup_parry(self):
+        e = oki_scene(wake=True, my="strike", my_at=-2, startup=3, opp="parry", opp_at=0)[0]
+        self.assertEqual((e.my_action, e.opp_action), ("strike", "parry"))
+
+    def test_okizeme_outside_throw_range(self):
+        # ダウン後の起き攻めは、投げが届かない距離でも記録する（ダッシュで近づいてからの打撃も見る）
+        [e] = oki_scene(wake=True, dist=2.5)
+        self.assertEqual((e.start, e.close, e.my_action), ("wakeup", False, "wait"))
+        self.assertIn("投げ間合いの外", sp._oki_start_text(e))
+        [e] = oki_scene(wake=True, dist=2.5, my="dash_strike", my_at=0, startup=5, hit="opp", hit_at=19)
+        self.assertEqual((e.my_action, e.my_delay, e.result), ("delay_strike", 15, "success"))   # 10F を過ぎてもダッシュの後の行動を見る
+        [e] = oki_scene(wake=True, dist=1.0)
+        self.assertTrue(e.close)
+        self.assertEqual(sp._oki_start_text(e), "起き攻め")
+        self.assertEqual(oki_scene(adv=3, cancel=True), [])   # キャンセルで続けた連携の途中は場面にしない
+
+    def test_tech_kinds(self):
+        [e] = oki_scene(adv=3, opp="tech", opp_at=0)
+        self.assertEqual((e.my_action, e.opp_action, e.result), ("wait", "tech", "fail"))
+        [e] = oki_scene(adv=3, opp="tech", opp_at=3)
+        self.assertEqual((e.opp_action, e.opp_delay), ("delay_tech", 3))
+
+    def test_teched_after_grab_is_not_success(self):
+        # 掴んだ（相手が HOLD）が投げ抜けされた: ダメージなし。相手の行動は投げ抜け（抜けの入力が遅ければ遅らせ投げ抜け）
+        [e] = oki_scene(wake=True, my="throw", my_at=-2, hit="grab_tech", hit_at=5)
+        self.assertEqual((e.my_action, e.opp_action, e.result, e.damage), ("throw", "delay_tech", "fail", None))
+        [e] = oki_scene(wake=True, my="throw", my_at=-2, opp="tech", opp_at=0, hit="grab_tech", hit_at=5)
+        self.assertEqual((e.opp_action, e.opp_delay, e.result), ("tech", 0, "fail"))
+
+    def test_combo_advantage_is_not_oki(self):
+        # 攻撃を当てて +8F（ダウンなし）: 8F 以内の発生で届く技があればコンボがつながる有利なので数えない
+        jab = sp.PunishOption("立ち弱P", 4, 2.0)
+        self.assertEqual(oki_scene(adv=8, after_hit=True, options=[jab]), [])
+        [e] = oki_scene(adv=8, after_hit=True, options=[sp.PunishOption("遠い技", 4, 0.5), sp.PunishOption("遅い技", 9, 2.0)])
+        self.assertEqual((e.start, e.advantage), ("other", 8))
+        [e] = oki_scene(adv=3, after_hit=True, options=[jab])   # 3F 有利では 4F 技もつながらない
+        self.assertEqual(e.advantage, 3)
+        [e] = oki_scene(adv=8, options=[jab])   # ガードさせた有利は数える
+        self.assertEqual(e.start, "guard")
+
+    def test_crouch_guard_names(self):
+        for n in ("5090_DRD_CRH_H_START", "DRD_CL_ST", "DRD_CM", "DRD_DM", "GRD_DL_ST", "GRD_CRH_ZUSA"):
+            self.assertTrue(sp._CROUCH_GUARD_RE.search(n), n)
+        for n in ("5030_DRD_STD_M_START", "DRD_MM", "DRD_HL_ST", "DRD_LM", "GRD_HH"):
+            self.assertFalse(sp._CROUCH_GUARD_RE.search(n), n)
+
+    def test_shimmy_success(self):
+        [e] = oki_scene(adv=3, opp="tech", opp_at=3, hit="opp", hit_at=14)   # 下がって、遅らせ投げ抜けの空振りに反撃
+        self.assertEqual((e.my_action, e.opp_action, e.result), ("wait", "delay_tech", "success"))
+        self.assertTrue(sp.oki_beats(e))
+
+    def test_reversal_invuln_not_covering(self):
+        # 投げ無敵だけの OD 技に地上の打撃を重ねた: 無敵が効かない攻め（それでも負けたら「相手の無敵技」で被弾）
+        [e] = oki_scene(adv=3, my="strike", my_at=-3, startup=6, opp="reversal", opp_at=0, hit="me", hit_at=3,
+                        fd={"name": "OD テスト", "cat": "S", "resource": "OD", "invuln": ["throw"]})
+        self.assertEqual((e.opp_action, e.invuln_ok, e.result, e.hit_reason), ("reversal", False, "hit", "reversal"))
+        [e] = oki_scene(adv=3, my="strike", my_at=-3, startup=6, opp="reversal", opp_at=0, hit="me", hit_at=3,
+                        fd={"name": "OD 昇龍拳", "cat": "S", "resource": "OD", "invuln": ["full"]})
+        self.assertTrue(e.invuln_ok)
+        # ゲージを使わない昇龍拳は、無敵があってもパナしと同じく無敵技にしない（暴れ）
+        [e] = oki_scene(adv=3, my="strike", my_at=-3, startup=6, opp="reversal", opp_at=0, hit="me", hit_at=3,
+                        fd={"name": "強 昇龍拳", "cat": "S", "invuln": ["anti_air", "projectile"]})
+        self.assertEqual((e.opp_action, e.invuln_ok, e.hit_reason), ("mash", None, "other"))
+
+    def test_delayed_strike_beaten_by_mash(self):
+        [e] = oki_scene(adv=2, my="strike", my_at=2, startup=5, opp="mash", opp_at=0, hit="me", hit_at=3)
+        self.assertEqual((e.my_action, e.opp_action, e.result, e.hit_reason), ("delay_strike", "mash", "hit", "delay_mashed"))
+        self.assertEqual(e.damage, 1800)
+
+    def test_wakeup_and_throw(self):
+        [e] = oki_scene(wake=True, my="throw", my_at=0, hit="opp", hit_at=5)
+        self.assertEqual((e.start, e.my_action, e.opp_action, e.result), ("wakeup", "throw", "guard", "success"))
+
+    def test_overhead_on_crouch_guard(self):
+        [e] = oki_scene(adv=3, my="strike", my_at=0, startup=5, hit="opp", hit_at=4, crouch_guard=True)
+        self.assertEqual((e.opp_action, e.posture, e.overhead), ("guard", "crouch", True))
+        self.assertTrue(sp.oki_beats(e))
+
+    def test_blocked_meaty_ends_offense(self):
+        # 重ねた打撃をガードされた後の被弾は、この場面の攻めの被弾にしない
+        [e] = oki_scene(adv=3, my="strike", my_at=-2, startup=5, blocked_at=2, hit="me", hit_at=20)
+        self.assertEqual((e.my_action, e.result, e.posture), ("strike", "fail", "stand"))
+
+    def test_summary_and_section(self):
+        evs = oki_scene(adv=3, opp="tech", opp_at=3, hit="opp", hit_at=14) + \
+            oki_scene(adv=2, my="strike", my_at=2, startup=5, opp="mash", opp_at=0, hit="me", hit_at=3)
+        sm = sp.oki_summary(evs)
+        self.assertEqual((sm["count"], sm["ok"], sm["by_my"]["wait"]["ok"], sm["hits"]["delay_mashed"]["n"]), (2, 1, 1, 1))
+        old = sp.LANG
+        sp.set_language({"language": "ja"})
+        try:
+            sr = sp.SideReport(side=0, name="me", char="X")
+            sr.oki_events = evs
+            out = sp._oki_section(sr)
+            self.assertIn("遅らせ投げ抜け（3F 遅らせ）", out)
+            self.assertIn("遅らせ打撃に暴れが勝った", out)
+            items = sp.timeline_items(sr, {})   # タイムラインにも出す（成功・被弾。外れたら勝てる行動を参考に）
+            self.assertEqual([(it["c"], it["ok"], it["st"]) for it in items], [("oki", True, evs[0].jump_st), ("oki", False, evs[1].jump_st)])
+            self.assertIn("暴れに勝てるのは", items[1]["advice"])
+        finally:
+            sp.set_language({"language": old})
 
 
 class ThrowTechWhiffTest(unittest.TestCase):
