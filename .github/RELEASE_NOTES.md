@@ -1,3 +1,32 @@
+## What's new in 1.4.0 / 1.4.0 の変更点
+
+- **New section "Close-range plus / Okizeme"**: moments where you could act 2F or more before the opponent at throw range
+  (after a block, a blocked jump-in, etc.), and every okizeme after a knockdown at any distance. It records what you did
+  (meaty, delayed strike, throw, command throw, wait, backstep, jump, or a **too-early meaty** that whiffed before they woke up),
+  what they did (guard standing / crouching, mash, invincible move, throw tech, delayed tech, jump, backstep, Drive Parry)
+  and whether your action led to damage. Shows the success rate per action, their most common answer, and the hits you took
+  during your offense by reason. Dashes, Drive Rush (including normal → rush cancel), backsteps and run follow-ups before
+  the action are followed; advantage that would just combo is not counted.
+- **Timeline tabs**: switch the timeline between **Defense** and **Offense** (Offense = "Your offense" and the new section).
+- **Reversal punished** now only counts meter moves (OD, supers, Drive Reversal); a non-OD Shoryuken is not a reversal here.
+  When a move can't be matched to the official data by name, an invincible meter move is detected from the recording
+  (Drive / Super gauge spent and no hurtbox until the hitbox comes out).
+- **Fixes**: throws you teched are no longer counted as getting hit; the 🎬 video no longer jumps to the pre-match intro
+  for moments early in round 1.
+- Cross-match trends are rebuilt automatically on the first start.
+
+- **新しい項目「密着有利/起き攻め」**: ガード明けなどで密着して 2F 以上有利な場面と、ダウンさせた後の起き攻め（距離を問わない）です。
+  自分の行動（打撃（重ね）・遅らせ打撃・投げ・コマンド投げ・様子見・バックステップ・ジャンプ・相手が起きる前に空振りした **早すぎた重ね**）、
+  相手の行動（立ち／しゃがみガード・暴れ・無敵技・投げ抜け・遅らせ投げ抜け・ジャンプ・バックステップ・ドライブパリィ）と、
+  自分の行動からダメージにつながったかを記録し、行動ごとの成功率・失敗したときに多かった相手の行動・攻め中の被弾の理由を出します。
+  前ダッシュ・ドライブラッシュ（通常技からのラッシュキャンセルを含む）・バックステップ・奮迅脚などの派生の後の行動も見ます。
+  コンボがつながる有利は数えません。
+- **タイムラインのタブ**: **防御**・**攻撃** で切り替えます（攻撃 = 攻め・密着有利/起き攻め）。
+- **パナし行動を狩られた** は、ゲージを使う技（OD 技・SA・CA・ドライブリバーサル）だけを数えます（OD でない昇龍拳などは入りません）。
+  技名から公式データの技が分からないときは、記録でゲージが減り、攻撃判定が出るまでやられ判定が無かった技を無敵技とします。
+- **修正**: 投げ抜けした投げを被弾に数えないようにしました。第1ラウンド序盤の場面で、🎬 の動画が試合開始前の演出を再生していたのを直しました。
+- 試合をまたいだ傾向は、最初の起動のときに自動で作り直します。
+
 ## What's new in 1.3.3-beta / 1.3.3-beta の変更点
 
 - **Balance patch of 2026.12.17**: the official frame data is updated for all 32 characters (45 moves changed or added in

@@ -46,7 +46,7 @@ FORBIDDEN = [re.compile(p) for p in (r"[A-Za-z]:[\\/]+Users[\\/]", r"@gmail\.com
 
 LUA = "reframework/autorun/sf6_punish_capture.lua"
 LIVE_FLAG = "local LIVE_EDITION = false"
-LIVE_VERSION = "1.3.3"  # Live 版は通常版（__version__）とは別に番号を付ける
+LIVE_VERSION = "1.4.0"  # Live 版は通常版（__version__）とは別に番号を付ける
 
 
 def live_rewrites(version: str) -> dict:

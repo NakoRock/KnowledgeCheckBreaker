@@ -26,7 +26,7 @@ import webbrowser
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "1.3.3"
+__version__ = "1.4.0"
 APP_NAME = "Knowledge Check Breaker"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "punish_config.json")

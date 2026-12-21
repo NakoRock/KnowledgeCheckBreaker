@@ -2,7 +2,7 @@
 
 *Pass every knowledge check — no frame data homework required.*
 
-A missed-punish and frame-trap finder for **Street Fighter 6** replays (beta).
+A missed-punish and frame-trap finder for **Street Fighter 6** replays.
 Play a replay with the REFramework script installed, and a report opens in your browser:
 missed punishes, gaps in the opponent's pressure, turns you could have taken, mashing while minus,
 and where your own offense got you hit — each with ▶ (jump the replay there) and 🎬 (watch it on video).
